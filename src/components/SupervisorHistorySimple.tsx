@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { cn } from "../lib/utils";
 
-type Shift = "Matutino" | "Nocturno";
+
 type HistoryFilter = "all" | "today";
 
 function formatDateTime(value: any) {
@@ -49,7 +49,6 @@ function getStaticMapUrl(lat: number, lng: number) {
 type Props = {
   apiUrl: string;
   token: string;
-  shift: Shift;
   initialFilter?: HistoryFilter;
   onBack: () => void;
 };
@@ -57,7 +56,6 @@ type Props = {
 export default function SupervisorHistorySimple({
   apiUrl,
   token,
-  shift,
   initialFilter = "all",
   onBack,
 }: Props) {
@@ -75,7 +73,7 @@ export default function SupervisorHistorySimple({
   const baseHeaders = useMemo(
     () => ({
       "Content-Type": "application/json",
-      "ngrok-skip-browser-warning": "true",
+      
     }),
     []
   );
@@ -174,7 +172,7 @@ export default function SupervisorHistorySimple({
         method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
-          "ngrok-skip-browser-warning": "true",
+          
         },
       });
 
@@ -207,7 +205,7 @@ export default function SupervisorHistorySimple({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col p-6 font-sans max-w-md mx-auto relative">
       {showPhotoModal && (
-        <div className="fixed inset-0 z-[70] bg-slate-900/70 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-3xl border border-slate-100 shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-slate-100">
               <h3 className="text-lg font-extrabold text-slate-900 text-center">
@@ -216,7 +214,7 @@ export default function SupervisorHistorySimple({
             </div>
 
             <div className="p-4">
-              <div className="rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 min-h-[280px] flex items-center justify-center">
+              <div className="rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center">
                 {photoLoading ? (
                   <div className="text-sm font-bold text-slate-500">Cargando foto...</div>
                 ) : photoError ? (
@@ -227,7 +225,7 @@ export default function SupervisorHistorySimple({
                   <img
                     src={photoUrl}
                     alt="Foto de supervisión"
-                    className="w-full h-[420px] object-cover"
+                    className="w-full object-cover"
                   />
                 ) : (
                   <div className="text-sm font-bold text-slate-500">Sin foto disponible</div>
@@ -257,13 +255,6 @@ export default function SupervisorHistorySimple({
               Consulta supervisiones, evidencias y ubicaciones registradas.
             </p>
           </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-cyan-50 border border-cyan-100">
-            <div className="w-2 h-2 rounded-full bg-[#0dcaf2]" />
-            <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#0dcaf2]">
-              Turno {shift}
-            </span>
-          </div>
         </div>
 
         <button
@@ -275,7 +266,7 @@ export default function SupervisorHistorySimple({
         </button>
       </div>
 
-      <div className="bg-slate-900 text-white p-6 rounded-[2rem] shadow-[0_20px_60px_rgba(15,23,42,0.18)] mb-5 relative overflow-hidden border border-slate-800">
+      <div className="bg-slate-900 text-white p-6 shadow-[0_20px_60px_rgba(15,23,42,0.18)] mb-5 relative overflow-hidden border border-slate-800">
         <div className="relative z-10">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -307,7 +298,7 @@ export default function SupervisorHistorySimple({
           </div>
         </div>
 
-        <Shield className="absolute right-[-20px] bottom-[-20px] w-32 h-32 text-white/5 rotate-12" />
+        <Shield className="absolute w-32 h-32 text-white/5 rotate-12" />
       </div>
 
       {msg && (
@@ -316,7 +307,7 @@ export default function SupervisorHistorySimple({
         </div>
       )}
 
-      <div className="bg-white rounded-[2rem] p-5 shadow-sm border border-slate-100 mb-5">
+      <div className="bg-white p-5 shadow-sm border border-slate-100 mb-5">
         <div className="flex items-center justify-between gap-3 mb-4">
           <div>
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -359,7 +350,7 @@ export default function SupervisorHistorySimple({
         </div>
       </div>
 
-      <div className="bg-white rounded-[2rem] p-5 shadow-sm border border-slate-100">
+      <div className="bg-white p-5 shadow-sm border border-slate-100">
         <div className="flex items-center justify-between mb-4">
           <div>
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -395,7 +386,7 @@ export default function SupervisorHistorySimple({
               return (
                 <div
                   key={it.id}
-                  className="bg-slate-50 rounded-[1.5rem] px-4 py-4 border border-slate-100"
+                  className="bg-slate-50 px-4 py-4 border border-slate-100"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
@@ -411,7 +402,7 @@ export default function SupervisorHistorySimple({
 
                     <div
                       className={cn(
-                        "min-w-[78px] h-11 px-3 rounded-2xl flex items-center justify-center shrink-0 text-[11px] font-extrabold tracking-widest",
+                        "h-11 px-3 rounded-2xl flex items-center justify-center shrink-0 text-[11px] font-extrabold tracking-widest",
                         isIn
                           ? "bg-emerald-100 text-emerald-700"
                           : "bg-slate-200 text-slate-700"
@@ -422,10 +413,6 @@ export default function SupervisorHistorySimple({
                   </div>
 
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 bg-white px-2 py-1 rounded-lg border border-slate-200">
-                      {it.turno}
-                    </span>
-
                     <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 bg-white px-2 py-1 rounded-lg border border-slate-200">
                       {it.servicio_nombre}
                     </span>
@@ -464,7 +451,7 @@ export default function SupervisorHistorySimple({
                       <iframe
                         title={`mapa-supervision-history-${it.id}`}
                         src={getStaticMapUrl(Number(it.lat), Number(it.lng))}
-                        className="w-full h-[180px] border-0"
+                        className="w-full border-0"
                         loading="lazy"
                       />
 

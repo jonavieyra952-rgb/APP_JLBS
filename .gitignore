@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+# Credenciales privadas de Firebase
+firebase-admin.json
+*firebase-admin*.json
+*firebase-adminsdk*.json
+service-account*.json
+JLBS-SECRETS/

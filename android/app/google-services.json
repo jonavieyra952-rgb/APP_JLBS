@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "532155952025",
+    "project_id": "jlbs-seguridad",
+    "storage_bucket": "jlbs-seguridad.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:532155952025:android:672b77b57079886b688108",
+        "android_client_info": {
+          "package_name": "com.jlbs.seguridad"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAGgiaNFC2QFFaHdbe116tswpQbEBT0054"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

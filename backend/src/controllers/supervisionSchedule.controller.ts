@@ -9,6 +9,73 @@ function isPastDateTime(fecha: string, hora: string) {
   return assignedDate.getTime() < now.getTime();
 }
 
+type SupervisorCoverageMode = "todos" | "especificos";
+
+function normalizeSupervisorCoverage(value: any): SupervisorCoverageMode {
+  return String(value || "todos").trim().toLowerCase() === "especificos"
+    ? "especificos"
+    : "todos";
+}
+
+async function getSupervisorCoverage(supervisorId: number) {
+  const [rows]: any = await pool.query(
+    `SELECT
+       id,
+       role,
+       activo,
+       COALESCE(eliminado, 0) AS eliminado,
+       COALESCE(supervisor_cobertura, 'todos') AS supervisor_cobertura
+     FROM usuarios
+     WHERE id = ?
+     LIMIT 1`,
+    [supervisorId],
+  );
+
+  if (!rows.length) {
+    return null;
+  }
+
+  const row = rows[0];
+  const coverage = normalizeSupervisorCoverage(row.supervisor_cobertura);
+
+  let serviceIds: number[] = [];
+
+  if (coverage === "especificos") {
+    const [serviceRows]: any = await pool.query(
+      `SELECT servicio_id
+       FROM supervisor_servicios
+       WHERE supervisor_id = ?
+       ORDER BY servicio_id ASC`,
+      [supervisorId],
+    );
+
+    serviceIds = serviceRows
+      .map((item: any) => Number(item.servicio_id))
+      .filter((id: number) => Number.isInteger(id) && id > 0);
+  }
+
+  return {
+    id: Number(row.id),
+    role: String(row.role || "").trim().toLowerCase(),
+    activo: Number(row.activo),
+    eliminado: Number(row.eliminado),
+    coverage,
+    serviceIds,
+  };
+}
+
+function supervisorCanAccessService(
+  coverage: SupervisorCoverageMode,
+  serviceIds: number[],
+  servicioId: number,
+) {
+  if (coverage === "todos") {
+    return true;
+  }
+
+  return serviceIds.includes(Number(servicioId));
+}
+
 // Crear supervisión programada
 export const createScheduledSupervision = async (req: AuthRequest, res: Response) => {
   try {
@@ -37,19 +104,14 @@ export const createScheduledSupervision = async (req: AuthRequest, res: Response
       });
     }
 
-    const [supervisorRows]: any = await pool.query(
-      "SELECT id, nombre, role, activo FROM usuarios WHERE id = ? LIMIT 1",
-      [supervisor_id]
-    );
+    const supervisor = await getSupervisorCoverage(Number(supervisor_id));
 
-    if (!supervisorRows.length) {
+    if (!supervisor || supervisor.eliminado === 1) {
       return res.status(404).json({
         ok: false,
         message: "Supervisor no encontrado",
       });
     }
-
-    const supervisor = supervisorRows[0];
 
     if (supervisor.role !== "supervisor") {
       return res.status(400).json({
@@ -58,7 +120,7 @@ export const createScheduledSupervision = async (req: AuthRequest, res: Response
       });
     }
 
-    if (Number(supervisor.activo) !== 1) {
+    if (supervisor.activo !== 1) {
       return res.status(400).json({
         ok: false,
         message: "El supervisor seleccionado no está activo",
@@ -83,6 +145,20 @@ export const createScheduledSupervision = async (req: AuthRequest, res: Response
       return res.status(400).json({
         ok: false,
         message: "El servicio seleccionado no está activo",
+      });
+    }
+
+    if (
+      !supervisorCanAccessService(
+        supervisor.coverage,
+        supervisor.serviceIds,
+        Number(servicio_id),
+      )
+    ) {
+      return res.status(403).json({
+        ok: false,
+        message:
+          "No puedes programar este servicio porque no pertenece a la cobertura del supervisor seleccionado.",
       });
     }
 
@@ -203,6 +279,15 @@ export const getMyScheduledSupervisions = async (req: AuthRequest, res: Response
     const userId = req.user?.id;
     const { fecha, estado } = req.query;
 
+    if (!userId) {
+      return res.status(401).json({
+        ok: false,
+        message: "No autorizado",
+      });
+    }
+
+    const currentUserCoverage = await getSupervisorCoverage(Number(userId));
+
     let sql = `
       SELECT
         sp.id,
@@ -222,6 +307,25 @@ export const getMyScheduledSupervisions = async (req: AuthRequest, res: Response
     `;
 
     const params: any[] = [userId];
+
+    if (
+      currentUserCoverage?.role === "supervisor" &&
+      currentUserCoverage.coverage === "especificos"
+    ) {
+      if (currentUserCoverage.serviceIds.length === 0) {
+        return res.status(200).json({
+          ok: true,
+          data: [],
+        });
+      }
+
+      const placeholders = currentUserCoverage.serviceIds
+        .map(() => "?")
+        .join(", ");
+
+      sql += ` AND sp.servicio_id IN (${placeholders})`;
+      params.push(...currentUserCoverage.serviceIds);
+    }
 
     if (fecha) {
       sql += " AND sp.fecha = ?";
@@ -294,26 +398,23 @@ export const updateScheduledSupervision = async (req: AuthRequest, res: Response
       });
     }
 
-    const [supervisorRows]: any = await pool.query(
-      "SELECT id, role, activo FROM usuarios WHERE id = ? LIMIT 1",
-      [newSupervisorId]
-    );
+    const supervisor = await getSupervisorCoverage(Number(newSupervisorId));
 
-    if (!supervisorRows.length) {
+    if (!supervisor || supervisor.eliminado === 1) {
       return res.status(404).json({
         ok: false,
         message: "Supervisor no encontrado",
       });
     }
 
-    if (supervisorRows[0].role !== "supervisor") {
+    if (supervisor.role !== "supervisor") {
       return res.status(400).json({
         ok: false,
         message: "El usuario seleccionado no tiene rol de supervisor",
       });
     }
 
-    if (Number(supervisorRows[0].activo) !== 1) {
+    if (supervisor.activo !== 1) {
       return res.status(400).json({
         ok: false,
         message: "El supervisor seleccionado no está activo",
@@ -336,6 +437,20 @@ export const updateScheduledSupervision = async (req: AuthRequest, res: Response
       return res.status(400).json({
         ok: false,
         message: "El servicio seleccionado no está activo",
+      });
+    }
+
+    if (
+      !supervisorCanAccessService(
+        supervisor.coverage,
+        supervisor.serviceIds,
+        Number(newServicioId),
+      )
+    ) {
+      return res.status(403).json({
+        ok: false,
+        message:
+          "No puedes asignar este servicio porque no pertenece a la cobertura del supervisor seleccionado.",
       });
     }
 

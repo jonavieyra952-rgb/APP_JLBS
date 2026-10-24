@@ -158,7 +158,7 @@ export default function SupervisorGuardHistorySimple({
           method: "GET",
           headers: {
             "Content-Type": "application/json",
-            "ngrok-skip-browser-warning": "true",
+            
             Authorization: `Bearer ${token}`,
           },
         }
@@ -246,7 +246,7 @@ export default function SupervisorGuardHistorySimple({
       const imageRes = await fetch(`${apiUrl}${it.foto_url}`, {
         method: "GET",
         headers: {
-          "ngrok-skip-browser-warning": "true",
+          
           Authorization: `Bearer ${token}`,
         },
       });
@@ -374,7 +374,7 @@ export default function SupervisorGuardHistorySimple({
       <motion.div
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-slate-900 text-white rounded-[2rem] p-5 shadow-sm border border-slate-800 mb-5 overflow-hidden relative"
+        className="bg-slate-900 text-white p-5 shadow-sm border border-slate-800 mb-5 overflow-hidden relative"
       >
         <div className="flex items-start justify-between gap-4 relative z-10">
           <div>
@@ -420,7 +420,7 @@ export default function SupervisorGuardHistorySimple({
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.05 }}
-        className="bg-white rounded-[2rem] p-4 shadow-sm border border-slate-100 mb-5"
+        className="bg-white p-4 shadow-sm border border-slate-100 mb-5"
       >
         <div className="flex items-center gap-2 text-slate-400 mb-4">
           <Filter className="w-4 h-4" />
@@ -530,11 +530,11 @@ export default function SupervisorGuardHistorySimple({
       )}
 
       {loading ? (
-        <div className="bg-white rounded-[2rem] p-5 border border-slate-100 text-sm text-slate-500">
+        <div className="bg-white p-5 border border-slate-100 text-sm text-slate-500">
           Cargando historial...
         </div>
       ) : filteredItems.length === 0 ? (
-        <div className="bg-white rounded-[2rem] p-5 border border-slate-100 text-sm text-slate-400">
+        <div className="bg-white p-5 border border-slate-100 text-sm text-slate-400">
           No se encontraron registros con esos filtros.
         </div>
       ) : (
@@ -549,7 +549,7 @@ export default function SupervisorGuardHistorySimple({
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: index * 0.03 }}
-                className="bg-white rounded-[2rem] p-5 shadow-sm border border-slate-100"
+                className="bg-white p-5 shadow-sm border border-slate-100"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -569,7 +569,7 @@ export default function SupervisorGuardHistorySimple({
 
                   <div
                     className={cn(
-                      "px-4 py-3 rounded-[1.25rem] text-sm font-extrabold shrink-0 min-w-[96px] text-center",
+                      "px-4 py-3 rounded-[1.25rem] text-sm font-extrabold shrink-0 text-center",
                       isEntrada
                         ? "bg-emerald-100 text-emerald-700"
                         : "bg-slate-200 text-slate-700"
@@ -646,7 +646,7 @@ export default function SupervisorGuardHistorySimple({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 20 }}
               transition={{ duration: 0.2 }}
-              className="w-full max-w-md bg-white rounded-[2rem] shadow-2xl overflow-hidden border border-slate-200"
+              className="w-full max-w-md bg-white shadow-2xl overflow-hidden border border-slate-200"
             >
               <div className="flex items-center justify-between gap-3 p-4 border-b border-slate-100">
                 <button
@@ -700,7 +700,7 @@ export default function SupervisorGuardHistorySimple({
                 </button>
               </div>
 
-              <div className="bg-slate-100 min-h-[220px] max-h-[60vh] overflow-auto flex items-center justify-center mt-3">
+              <div className="bg-slate-100 max-h-[60vh] overflow-auto flex items-center justify-center mt-3">
                 {selectedEvidence.loading ? (
                   <div className="text-sm font-semibold text-slate-500 py-10">
                     Cargando evidencia...
@@ -755,7 +755,7 @@ export default function SupervisorGuardHistorySimple({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 20 }}
               transition={{ duration: 0.2 }}
-              className="w-full max-w-md bg-white rounded-[2rem] shadow-2xl overflow-hidden border border-slate-200"
+              className="w-full max-w-md bg-white shadow-2xl overflow-hidden border border-slate-200"
             >
               <div className="flex items-center justify-between gap-3 p-4 border-b border-slate-100">
                 <button
@@ -786,8 +786,8 @@ export default function SupervisorGuardHistorySimple({
               </div>
 
               <div className="p-4 space-y-4">
-                <div className="overflow-hidden rounded-[1.5rem] border border-slate-200 bg-slate-100">
-                  <div className="h-[240px] w-full">
+                <div className="overflow-hidden border border-slate-200 bg-slate-100">
+                  <div className="w-full">
                     <MapContainer
                       center={[selectedLocation.lat, selectedLocation.lng]}
                       zoom={18}
@@ -806,7 +806,7 @@ export default function SupervisorGuardHistorySimple({
                   </div>
                 </div>
 
-                <div className="rounded-[1.5rem] bg-slate-50 border border-slate-200 p-4">
+                <div className=" bg-slate-50 border border-slate-200 p-4">
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center">
                       <Navigation className="w-5 h-5" />

@@ -12,9 +12,18 @@ import {
   Shield,
 } from "lucide-react";
 import { cn } from "../lib/utils";
+import {
+  acceptGuardTrackingConsent,
+  getGuardLocationPermissionStatus,
+  getGuardTrackingConsent,
+  getOperationalTrackingDeviceId,
+  openGuardLocationSettings,
+  startGuardTracking,
+  stopGuardTracking,
+} from "../lib/guardTracking";
 import SupervisorCameraModal from "./SupervisorCameraModal";
 
-type Shift = "Matutino" | "Nocturno";
+
 type SupervisionType = "IN" | "OUT";
 type IncidentStatus = "0" | "1";
 
@@ -24,6 +33,18 @@ type ServiceRow = {
   direccion: string | null;
   lat: number | null;
   lng: number | null;
+};
+
+type ScheduledSupervisionToAttend = {
+  id: number;
+  fecha: string;
+  hora: string;
+  hora_fin?: string | null;
+  observaciones?: string | null;
+  estado?: string;
+  servicio_id: number;
+  servicio_nombre: string;
+  servicio_direccion?: string | null;
 };
 
 function formatDateTime(value: any) {
@@ -62,12 +83,12 @@ function getStaticMapUrl(lat: number, lng: number) {
 export default function SupervisorReportSimple({
   apiUrl,
   token,
-  shift,
+  scheduledSupervision,
   onBack,
 }: {
   apiUrl: string;
   token: string;
-  shift: Shift;
+  scheduledSupervision?: ScheduledSupervisionToAttend | null;
   onBack: () => void;
 }) {
   const [loading, setLoading] = useState(false);
@@ -102,10 +123,17 @@ export default function SupervisorReportSimple({
 
   const [now, setNow] = useState(new Date());
 
+  const [trackingConsentAccepted, setTrackingConsentAccepted] = useState(false);
+  const [trackingConsentChecked, setTrackingConsentChecked] = useState(false);
+  const [trackingConsentLoading, setTrackingConsentLoading] = useState(true);
+  const [trackingSettingsOpening, setTrackingSettingsOpening] = useState(false);
+
+  const isAttendingScheduledSupervision = !!scheduledSupervision;
+
   const baseHeaders = useMemo(
     () => ({
       "Content-Type": "application/json",
-      "ngrok-skip-browser-warning": "true",
+      
     }),
     []
   );
@@ -121,7 +149,7 @@ export default function SupervisorReportSimple({
   const uploadHeaders = useMemo(
     () => ({
       Authorization: `Bearer ${token}`,
-      "ngrok-skip-browser-warning": "true",
+      
     }),
     [token]
   );
@@ -138,6 +166,13 @@ export default function SupervisorReportSimple({
     setExitIncidentStatus("0");
     setMsg("");
   }, [selectedServiceId]);
+
+  useEffect(() => {
+    if (!scheduledSupervision?.servicio_id) return;
+
+    setSelectedServiceId(String(scheduledSupervision.servicio_id));
+    setMsg("");
+  }, [scheduledSupervision?.id, scheduledSupervision?.servicio_id]);
 
   const parseResponse = async (res: Response) => {
     const contentType = res.headers.get("content-type") || "";
@@ -196,6 +231,43 @@ export default function SupervisorReportSimple({
     loadServices();
     loadHistory();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadTrackingConsent = async () => {
+      setTrackingConsentLoading(true);
+
+      try {
+        const consent = await getGuardTrackingConsent({
+          apiUrl,
+          token,
+        });
+
+        if (!cancelled) {
+          setTrackingConsentAccepted(Boolean(consent.accepted));
+          setTrackingConsentChecked(Boolean(consent.accepted));
+        }
+      } catch (error: any) {
+        if (!cancelled) {
+          setMsg(
+            error?.message ||
+              "No se pudo comprobar el aviso de monitoreo GPS.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setTrackingConsentLoading(false);
+        }
+      }
+    };
+
+    void loadTrackingConsent();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiUrl, token]);
 
   const requestNativeLocation = async () => {
     try {
@@ -288,10 +360,45 @@ export default function SupervisorReportSimple({
     }
   }, [globalOpenEntryRecord, selectedServiceId]);
 
+  useEffect(() => {
+    if (
+      !openEntryRecord ||
+      !trackingConsentAccepted ||
+      !token
+    ) {
+      return;
+    }
+
+    void startGuardTracking({
+      apiUrl,
+      token,
+      fichajeEntradaId: Number(openEntryRecord.id),
+      serviceName: String(
+        openEntryRecord.servicio_nombre || "",
+      ),
+    }).catch((error) => {
+      console.warn(
+        "[SUPERVISOR TRACKING RECONCILE ERROR]",
+        error,
+      );
+    });
+  }, [
+    apiUrl,
+    token,
+    trackingConsentAccepted,
+    openEntryRecord?.id,
+    openEntryRecord?.servicio_nombre,
+  ]);
+
   const hasAnyOpenEntry = !!openEntryRecord;
 
   const canRegisterIn =
-    !!selectedServiceId && !hasAnyOpenEntry && !loading && !loadingServices;
+    !!selectedServiceId &&
+    !hasAnyOpenEntry &&
+    !loading &&
+    !loadingServices &&
+    !trackingConsentLoading &&
+    (trackingConsentAccepted || trackingConsentChecked);
 
   const canRegisterOut =
     !!openEntryRecord && !loading && !loadingServices;
@@ -302,6 +409,8 @@ export default function SupervisorReportSimple({
 
   const serviceStatusText = hasAnyOpenEntry
     ? "Tienes una entrada abierta. Debes registrar la salida."
+    : isAttendingScheduledSupervision
+    ? "Supervisión programada cargada. El servicio ya fue seleccionado automáticamente."
     : !selectedServiceId
     ? "Selecciona un servicio para comenzar."
     : "Este servicio está listo para registrar entrada.";
@@ -351,7 +460,51 @@ export default function SupervisorReportSimple({
     if (!validateBeforeCamera(tipo)) return;
 
     try {
+      if (tipo === "IN" && !trackingConsentAccepted) {
+        if (!trackingConsentChecked) {
+          setMsg(
+            "Debes aceptar el aviso de monitoreo GPS antes de registrar la entrada.",
+          );
+          return;
+        }
+
+        const consent = await acceptGuardTrackingConsent({
+          apiUrl,
+          token,
+        });
+
+        if (!consent.accepted) {
+          setMsg(
+            "No se pudo confirmar la aceptación del monitoreo GPS.",
+          );
+          return;
+        }
+
+        setTrackingConsentAccepted(true);
+      }
+
       await requestNativeLocation();
+
+      if (tipo === "IN") {
+        const permission = await getGuardLocationPermissionStatus();
+
+        if (permission.native && !permission.readyForTracking) {
+          setMsg(
+            "Para iniciar la supervisión debes permitir ubicación precisa y seleccionar “Permitir todo el tiempo”. Se abrirán los ajustes de JLBS.",
+          );
+
+          setTrackingSettingsOpening(true);
+
+          try {
+            await openGuardLocationSettings();
+          } finally {
+            setTrackingSettingsOpening(false);
+          }
+
+          return;
+        }
+      }
+
       setPendingTipo(tipo);
       setShowCameraModal(true);
     } catch (err: any) {
@@ -394,12 +547,25 @@ export default function SupervisorReportSimple({
         throw new Error("Debes describir la incidencia.");
       }
 
+      const trackingDeviceId =
+        pendingTipo === "IN"
+          ? await getOperationalTrackingDeviceId().catch(() => "")
+          : "";
+
       const formData = new FormData();
       formData.append("servicio_id", String(serviceToUse.id));
       formData.append("tipo", pendingTipo);
-      formData.append("turno", shift);
       formData.append("novedades", notesToUse);
       formData.append("hay_incidencia", incidentToUse);
+
+      if (scheduledSupervision?.id) {
+        formData.append("scheduled_supervision_id", String(scheduledSupervision.id));
+      }
+
+      if (pendingTipo === "IN" && trackingDeviceId) {
+        formData.append("tracking_device_id", trackingDeviceId);
+      }
+
       formData.append("foto", payload.blob, `supervision-${pendingTipo}-${Date.now()}.jpg`);
 
       if (payload.lat != null) formData.append("lat", String(payload.lat));
@@ -421,17 +587,50 @@ export default function SupervisorReportSimple({
         throw new Error(detail || "No se pudo registrar supervisión");
       }
 
+      let trackingWarning = "";
+
+      if (pendingTipo === "IN") {
+        const entryId = Number(data?.item?.id || 0);
+
+        if (entryId > 0) {
+          const trackingResult = await startGuardTracking({
+            apiUrl,
+            token,
+            fichajeEntradaId: entryId,
+            serviceName: serviceToUse.nombre,
+          });
+
+          if (!trackingResult.started) {
+            trackingWarning =
+              " La entrada quedó registrada, pero el monitoreo GPS no pudo iniciar. Revisa los permisos de ubicación.";
+          }
+        } else {
+          trackingWarning =
+            " La entrada quedó registrada, pero el servidor no devolvió el identificador necesario para iniciar el GPS.";
+        }
+      } else {
+        await stopGuardTracking();
+      }
+
       setMsg(
         pendingTipo === "IN"
-          ? "✅ Entrada de supervisión registrada"
+          ? trackingWarning
+            ? `⚠️ Entrada registrada.${trackingWarning}`
+            : "✅ Entrada de supervisión registrada y monitoreo GPS iniciado"
           : "✅ Salida de supervisión registrada"
       );
 
-      setSuccessTitle(pendingTipo === "IN" ? "Entrada registrada" : "Salida registrada");
+      setSuccessTitle(
+        pendingTipo === "IN" ? "Entrada registrada" : "Salida registrada",
+      );
       setSuccessText(
         pendingTipo === "IN"
-          ? `Tu entrada de supervisión fue registrada correctamente a las ${formatOnlyTime(new Date())}.`
-          : `Tu salida de supervisión fue registrada correctamente a las ${formatOnlyTime(new Date())}.`
+          ? `Tu entrada de supervisión fue registrada correctamente a las ${formatOnlyTime(
+              new Date(),
+            )}. El monitoreo GPS permanecerá activo hasta que registres la salida.${trackingWarning}`
+          : `Tu salida de supervisión fue registrada correctamente a las ${formatOnlyTime(
+              new Date(),
+            )}. El monitoreo GPS fue detenido.`,
       );
       setShowSuccessModal(true);
 
@@ -471,7 +670,7 @@ export default function SupervisorReportSimple({
         method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
-          "ngrok-skip-browser-warning": "true",
+          
         },
       });
 
@@ -511,7 +710,6 @@ export default function SupervisorReportSimple({
             ? String(openEntryRecord.servicio_nombre || "Sin servicio")
             : selectedService?.nombre || "Sin servicio"
         }
-        shift={shift}
         novedades={pendingTipo === "OUT" ? exitNotes : entryNotes}
         initialLat={currentLat}
         initialLng={currentLng}
@@ -540,7 +738,7 @@ export default function SupervisorReportSimple({
       )}
 
       {showPhotoModal && (
-        <div className="fixed inset-0 z-[70] bg-slate-900/70 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-3xl border border-slate-100 shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-slate-100">
               <h3 className="text-lg font-extrabold text-slate-900 text-center">
@@ -549,7 +747,7 @@ export default function SupervisorReportSimple({
             </div>
 
             <div className="p-4">
-              <div className="rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 min-h-[280px] flex items-center justify-center">
+              <div className="rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center">
                 {photoLoading ? (
                   <div className="text-sm font-bold text-slate-500">Cargando foto...</div>
                 ) : photoError ? (
@@ -560,7 +758,7 @@ export default function SupervisorReportSimple({
                   <img
                     src={photoUrl}
                     alt="Foto de supervisión"
-                    className="w-full h-[420px] object-cover"
+                    className="w-full object-cover"
                   />
                 ) : (
                   <div className="text-sm font-bold text-slate-500">Sin foto disponible</div>
@@ -590,13 +788,6 @@ export default function SupervisorReportSimple({
               Registro operativo de entradas, salidas y evidencia del servicio.
             </p>
           </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-cyan-50 border border-cyan-100">
-            <div className="w-2 h-2 rounded-full bg-[#0dcaf2]" />
-            <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#0dcaf2]">
-              Turno {shift}
-            </span>
-          </div>
         </div>
 
         <button
@@ -608,7 +799,7 @@ export default function SupervisorReportSimple({
         </button>
       </div>
 
-      <div className="bg-slate-900 text-white p-6 rounded-[2rem] shadow-[0_20px_60px_rgba(15,23,42,0.18)] mb-5 relative overflow-hidden border border-slate-800">
+      <div className="bg-slate-900 text-white p-6 shadow-[0_20px_60px_rgba(15,23,42,0.18)] mb-5 relative overflow-hidden border border-slate-800">
         <div className="relative z-10">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -652,7 +843,7 @@ export default function SupervisorReportSimple({
           </div>
         </div>
 
-        <Shield className="absolute right-[-20px] bottom-[-20px] w-32 h-32 text-white/5 rotate-12" />
+        <Shield className="absolute w-32 h-32 text-white/5 rotate-12" />
       </div>
 
       {msg && (
@@ -668,9 +859,33 @@ export default function SupervisorReportSimple({
         </div>
       )}
 
+      {scheduledSupervision && (
+        <div className="mb-5 border border-cyan-100 bg-cyan-50 px-4 py-4 shadow-sm">
+          <div className="text-[10px] font-extrabold uppercase tracking-widest text-[#0dcaf2]">
+            Supervisión programada
+          </div>
+          <div className="text-base font-extrabold text-slate-900 mt-1">
+            {scheduledSupervision.servicio_nombre}
+          </div>
+          <div className="text-xs font-semibold text-slate-600 mt-2 leading-relaxed">
+            Fecha: {formatDateTime(scheduledSupervision.fecha).date} ·
+            Entrada {scheduledSupervision.hora?.slice(0, 5) || "--:--"}
+            {scheduledSupervision.hora_fin
+              ? ` · Salida ${scheduledSupervision.hora_fin.slice(0, 5)}`
+              : ""}
+          </div>
+          {scheduledSupervision.observaciones && (
+            <div className="mt-3 rounded-2xl bg-white/70 border border-cyan-100 p-3 text-xs font-semibold text-slate-700">
+              <span className="font-extrabold">Observaciones:</span>{" "}
+              {scheduledSupervision.observaciones}
+            </div>
+          )}
+        </div>
+      )}
+
       <div
         className={cn(
-          "mb-5 rounded-[1.5rem] border px-4 py-4 text-sm font-semibold shadow-sm",
+          "mb-5 border px-4 py-4 text-sm font-semibold shadow-sm",
           serviceStatusClass
         )}
       >
@@ -678,7 +893,7 @@ export default function SupervisorReportSimple({
       </div>
 
       {!hasAnyOpenEntry ? (
-        <div className="bg-white rounded-[2rem] p-5 shadow-sm border border-slate-100 mb-5">
+        <div className="bg-white p-5 shadow-sm border border-slate-100 mb-5">
           <div className="flex items-center justify-between mb-4">
             <div>
               <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -702,8 +917,8 @@ export default function SupervisorReportSimple({
               <select
                 value={selectedServiceId}
                 onChange={(e) => setSelectedServiceId(e.target.value)}
-                disabled={loadingServices || loading}
-                className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
+                disabled={loadingServices || loading || isAttendingScheduledSupervision}
+                className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none disabled:text-slate-700 disabled:opacity-100"
               >
                 <option value="">Selecciona un servicio</option>
                 {services.map((service) => (
@@ -712,6 +927,11 @@ export default function SupervisorReportSimple({
                   </option>
                 ))}
               </select>
+              {isAttendingScheduledSupervision && (
+                <div className="mt-2 text-xs font-semibold text-[#0dcaf2]">
+                  Este servicio fue asignado desde tu agenda y no se puede cambiar desde aquí.
+                </div>
+              )}
             </div>
 
             <div>
@@ -752,6 +972,51 @@ export default function SupervisorReportSimple({
               )}
             </div>
 
+            <div
+              className={cn(
+                "rounded-2xl border px-4 py-4",
+                trackingConsentAccepted
+                  ? "bg-emerald-50 border-emerald-200"
+                  : "bg-cyan-50 border-cyan-200",
+              )}
+            >
+              <div className="text-xs font-extrabold text-slate-900">
+                Monitoreo GPS durante la supervisión
+              </div>
+
+              <div className="text-xs text-slate-600 mt-2 leading-relaxed">
+                Mientras exista una entrada de supervisión abierta, JLBS
+                registrará la ubicación del dispositivo para mostrarla en el
+                panel administrativo, validar la geocerca del servicio y
+                conservar el recorrido operativo. El monitoreo termina al
+                registrar la salida.
+              </div>
+
+              {trackingConsentLoading ? (
+                <div className="mt-3 text-xs font-semibold text-slate-500">
+                  Comprobando aceptación...
+                </div>
+              ) : trackingConsentAccepted ? (
+                <div className="mt-3 text-xs font-extrabold text-emerald-700">
+                  ✓ Aviso aceptado. El GPS se iniciará al registrar la entrada.
+                </div>
+              ) : (
+                <label className="mt-3 flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={trackingConsentChecked}
+                    onChange={(event) =>
+                      setTrackingConsentChecked(event.target.checked)
+                    }
+                    className="mt-0.5"
+                  />
+                  <span className="text-xs font-semibold text-slate-700">
+                    He leído y acepto el monitoreo GPS durante mi supervisión.
+                  </span>
+                </label>
+              )}
+            </div>
+
             {selectedService?.direccion && (
               <div className="rounded-2xl bg-blue-50 border border-blue-100 px-4 py-3 text-xs font-semibold text-blue-800">
                 Dirección del servicio: {selectedService.direccion}
@@ -760,21 +1025,23 @@ export default function SupervisorReportSimple({
           </div>
 
           <button
-            disabled={!canRegisterIn}
+            disabled={!canRegisterIn || trackingSettingsOpening}
             onClick={() => openCamera("IN")}
             className={cn(
               "w-full mt-5 py-4 rounded-2xl font-bold text-sm border transition shadow-sm inline-flex items-center justify-center gap-2",
-              !canRegisterIn
+              !canRegisterIn || trackingSettingsOpening
                 ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
                 : "bg-[#0dcaf2] text-white border-[#0dcaf2] hover:brightness-[0.98] active:scale-[0.99] shadow-lg shadow-cyan-500/20"
             )}
           >
             <Camera className="w-4 h-4" />
-            REGISTRAR ENTRADA
+            {trackingSettingsOpening
+              ? "ABRIENDO AJUSTES..."
+              : "REGISTRAR ENTRADA"}
           </button>
         </div>
       ) : (
-        <div className="bg-white rounded-[2rem] p-5 shadow-sm border border-slate-100 mb-5">
+        <div className="bg-white p-5 shadow-sm border border-slate-100 mb-5">
           <div className="flex items-center justify-between mb-4">
             <div>
               <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -790,7 +1057,7 @@ export default function SupervisorReportSimple({
             </div>
           </div>
 
-          <div className="rounded-[1.5rem] border border-slate-200 bg-slate-50 px-4 py-4 mb-4">
+          <div className="border border-slate-200 bg-slate-50 px-4 py-4 mb-4">
             <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
               Servicio seleccionado
             </div>
@@ -806,9 +1073,6 @@ export default function SupervisorReportSimple({
               <div className="text-xs text-slate-500">
                 <span className="font-bold text-slate-700">Hora de entrada:</span>{" "}
                 {openEntryDateTime?.time || "-"}
-              </div>
-              <div className="text-xs text-slate-500">
-                <span className="font-bold text-slate-700">Turno:</span> {shift}
               </div>
             </div>
           </div>
@@ -935,7 +1199,7 @@ export default function SupervisorReportSimple({
         </div>
       </div>
 
-      <div className="bg-white rounded-[2rem] p-5 shadow-sm border border-slate-100">
+      <div className="bg-white p-5 shadow-sm border border-slate-100">
         <div className="flex items-center justify-between mb-4">
           <div>
             <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
@@ -971,7 +1235,7 @@ export default function SupervisorReportSimple({
                 <div
                   key={it.id}
                   className={cn(
-                    "rounded-[1.5rem] px-4 py-4 border",
+                    "px-4 py-4 border",
                     hayIncidencia
                       ? "bg-red-50 border-red-100"
                       : "bg-slate-50 border-slate-100"
@@ -992,7 +1256,7 @@ export default function SupervisorReportSimple({
                     <div className="flex flex-col gap-2 items-end">
                       <div
                         className={cn(
-                          "min-w-[78px] h-11 px-3 rounded-2xl flex items-center justify-center shrink-0 text-[11px] font-extrabold tracking-widest",
+                          "h-11 px-3 rounded-2xl flex items-center justify-center shrink-0 text-[11px] font-extrabold tracking-widest",
                           isIn
                             ? "bg-emerald-100 text-emerald-700"
                             : "bg-slate-200 text-slate-700"
@@ -1015,9 +1279,6 @@ export default function SupervisorReportSimple({
                   </div>
 
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 bg-white px-2 py-1 rounded-lg border border-slate-200">
-                      {it.turno}
-                    </span>
                     <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 bg-white px-2 py-1 rounded-lg border border-slate-200">
                       {it.servicio_nombre}
                     </span>
@@ -1051,7 +1312,7 @@ export default function SupervisorReportSimple({
                       <iframe
                         title={`mapa-supervision-${it.id}`}
                         src={getStaticMapUrl(Number(it.lat), Number(it.lng))}
-                        className="w-full h-[180px] border-0"
+                        className="w-fulln border-0"
                         loading="lazy"
                       />
 

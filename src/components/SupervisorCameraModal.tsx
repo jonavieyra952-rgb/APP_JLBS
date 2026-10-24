@@ -6,7 +6,6 @@ type Props = {
   open: boolean;
   tipo: "IN" | "OUT";
   servicio: string;
-  shift: string;
   novedades: string;
   initialLat?: number | null;
   initialLng?: number | null;
@@ -64,7 +63,6 @@ export default function SupervisorCameraModal({
   open,
   tipo,
   servicio,
-  shift,
   novedades,
   initialLat = null,
   initialLng = null,
@@ -196,10 +194,7 @@ export default function SupervisorCameraModal({
       );
 
       currentY += lineHeight + 6;
-      ctx.fillText(`Turno: ${shift}`, paddingX, currentY);
-
-      currentY += lineHeight + 6;
-      const geoText =
+        const geoText =
         lat != null && lng != null
           ? `Ubicación: ${lat.toFixed(6)}, ${lng.toFixed(6)}`
           : "Ubicación: no disponible";
@@ -251,7 +246,7 @@ export default function SupervisorCameraModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] bg-slate-900/70 backdrop-blur-[2px] flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-[2px] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-3xl border border-slate-100 shadow-2xl overflow-hidden">
         <div className="p-5 border-b border-slate-100">
           <h3 className="text-xl font-extrabold text-slate-900 text-center">
@@ -261,7 +256,7 @@ export default function SupervisorCameraModal({
           </h3>
 
           <p className="text-xs text-slate-500 text-center mt-2">
-            La foto incluirá hora, ubicación, servicio, turno y novedades.
+            La foto incluirá hora, ubicación, servicio y novedades.
           </p>
 
           <div className="mt-3 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3">
@@ -272,7 +267,7 @@ export default function SupervisorCameraModal({
         </div>
 
         <div className="p-4">
-          <div className="rounded-2xl overflow-hidden bg-slate-100 relative border border-slate-200 min-h-[280px] flex items-center justify-center">
+          <div className="rounded-2xl overflow-hidden bg-slate-100 relative border border-slate-200 flex items-center justify-center">
             {!capturedBlob ? (
               <div className="p-6 text-center">
                 <div className="text-sm font-bold text-slate-700">
@@ -283,7 +278,7 @@ export default function SupervisorCameraModal({
                 <div className="text-xs text-slate-500 mt-2">{locationText}</div>
               </div>
             ) : (
-              <img src={capturedUrl} alt="Captura supervisión" className="w-full h-[360px] object-cover" />
+              <img src={capturedUrl} alt="Captura supervisión" className="w-full object-cover" />
             )}
           </div>
 

@@ -108,7 +108,7 @@ export default function GuardHistorySimple({
                 <iframe
                   title="Mapa de ubicación"
                   src={buildOsmEmbedUrl(selectedMapRecord.lat, selectedMapRecord.lng)}
-                  className="w-full h-[280px] border-0"
+                  className="w-full border-0"
                   loading="lazy"
                 />
               </div>

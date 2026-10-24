@@ -2,9 +2,21 @@
   "appId": "com.jlbs.seguridad",
   "appName": "JLBS Seguridad",
   "webDir": "dist",
+  "android": {
+    "useLegacyBridge": true
+  },
   "server": {
     "androidScheme": "https",
     "allowNavigation": ["*"],
     "cleartext": true
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": [
+        "alert",
+        "sound",
+        "badge"
+      ]
+    }
   }
 }

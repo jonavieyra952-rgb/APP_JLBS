@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Camera, ShieldCheck, TriangleAlert, X } from "lucide-react";
-import CameraPunchModal from "./CameraPunchModal";
+import InspectionPhotoModal from "./InspectionPhotoModal";
+import { createClientUuid } from "../lib/offlineSync";
 
 type Props = {
   token: string;
   apiBase: string;
   onBack?: () => void;
+  onCompleted?: () => void;
 };
 
 type EvidencePhoto = {
@@ -16,15 +18,6 @@ type EvidencePhoto = {
   lng: number | null;
 };
 
-const TURNOS = ["Matutino", "Nocturno"];
-
-const SERVICIOS = [
-  "Notaria 190",
-  "Electro Motor Service",
-  "Tubos Tollocan",
-  "La Peninsular (Tramo Atarasquillo)",
-  "La Peninsular (Tramo Xona)",
-];
 
 const GOLPES = ["Sin novedad", "Con detalle"];
 const GASOLINA = ["Alto", "Medio", "Bajo"];
@@ -45,12 +38,18 @@ export default function UnitInspectionSimple({
   token,
   apiBase,
   onBack,
+  onCompleted,
 }: Props) {
   const [unidad, setUnidad] = useState("");
-  const [loadingUnidad, setLoadingUnidad] = useState(true);
+  const [unidadId, setUnidadId] = useState<number | null>(null);
+  const [turno, setTurno] = useState("");
+  const [servicio, setServicio] = useState("");
+  const [manualMode, setManualMode] = useState(false);
 
-  const [turno, setTurno] = useState("Matutino");
-  const [servicio, setServicio] = useState("Notaria 190");
+  const [availableUnits, setAvailableUnits] = useState<any[]>([]);
+  const [availableShifts, setAvailableShifts] = useState<any[]>([]);
+  const [availableServices, setAvailableServices] = useState<any[]>([]);
+  const [loadingAsignacion, setLoadingAsignacion] = useState(true);
 
   const [golpesEstado, setGolpesEstado] = useState("Sin novedad");
   const [gasolinaNivel, setGasolinaNivel] = useState("Medio");
@@ -74,7 +73,7 @@ export default function UnitInspectionSimple({
   const authHeaders = useMemo(
     () => ({
       Authorization: `Bearer ${token}`,
-      "ngrok-skip-browser-warning": "true",
+      
     }),
     [token]
   );
@@ -105,19 +104,46 @@ export default function UnitInspectionSimple({
     nivelAguaEstado,
   ]);
 
-  const parseResponse = async (res: Response) => {
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      return res.json().catch(() => ({}));
+async function loadManualOptions() {
+  try {
+    const response = await fetch(
+      `${apiBase}/api/unit-inspection/options`,
+      {
+        method: "GET",
+        headers: authHeaders,
+      }
+    );
+
+    const data = await parseResponse(response);
+
+    if (!response.ok) {
+      throw new Error(data?.error || "Error al cargar opciones");
     }
-    const text = await res.text().catch(() => "");
-    return { _raw: text };
-  };
+
+    setAvailableUnits(data?.units || []);
+    setAvailableShifts(data?.shifts || []);
+    setAvailableServices(data?.services || []);
+  } catch (err: any) {
+    setError(err?.message || "No se pudieron cargar las opciones");
+  }
+}
+
+const parseResponse = async (res: Response) => {
+  const contentType = res.headers.get("content-type") || "";
+
+  if (contentType.includes("application/json")) {
+    return res.json().catch(() => ({}));
+  }
+
+  const text = await res.text().catch(() => "");
+
+  return { _raw: text };
+};
 
   useEffect(() => {
-    async function loadAssignedUnit() {
+    async function loadAssignedAssignment() {
       try {
-        setLoadingUnidad(true);
+        setLoadingAsignacion(true);
         setError("");
 
         const response = await fetch(
@@ -142,22 +168,36 @@ export default function UnitInspectionSimple({
           throw new Error(data?.error || "No se pudo cargar la unidad asignada");
         }
 
-        if (!data?.unit?.nombre) {
-          setUnidad("");
-          setError("No tienes una unidad asignada. Contacta al administrador.");
+        const unidadAsignada = String(data?.unit?.nombre || "").trim();
+        const unidadAsignadaId = Number(data?.unit?.id || 0) || null;
+        const turnoAsignado = String(data?.shift?.nombre || "").trim();
+        const servicioAsignado = String(data?.service?.nombre || "").trim();
+
+        setUnidad(unidadAsignada);
+        setUnidadId(unidadAsignadaId);
+        setTurno(turnoAsignado);
+        setServicio(servicioAsignado);
+
+        if (!unidadAsignada || !turnoAsignado || !servicioAsignado) {
+
+          setManualMode(true);
+
+          await loadManualOptions();
+
           return;
         }
-
-        setUnidad(data.unit.nombre);
       } catch (err: any) {
         setUnidad("");
-        setError(err?.message || "Error al cargar la unidad asignada");
+        setUnidadId(null);
+        setTurno("");
+        setServicio("");
+        setError(err?.message || "Error al cargar la asignación del usuario");
       } finally {
-        setLoadingUnidad(false);
+        setLoadingAsignacion(false);
       }
     }
 
-    loadAssignedUnit();
+    loadAssignedAssignment();
   }, [apiBase, authHeaders]);
 
   useEffect(() => {
@@ -202,8 +242,8 @@ export default function UnitInspectionSimple({
 
     const obs = observaciones.trim();
 
-    if (!unidad) {
-      setError("No tienes una unidad asignada para registrar la inspección.");
+    if (!unidad || !turno || !servicio) {
+      setError("No tienes unidad, turno o servicio asignado para registrar la inspección.");
       return;
     }
 
@@ -221,8 +261,22 @@ export default function UnitInspectionSimple({
       setLoading(true);
 
       const formData = new FormData();
+      /*
+      ========================
+      VERIFICACIÓN
+      ========================
+      */
+      console.log("UNIDAD:", unidad);
+      console.log("TURNO:", turno);
+      console.log("SERVICIO:", servicio);
+      formData.append("unidad", unidad);
+      if (unidadId != null) {
+        formData.append("unidad_id", String(unidadId));
+      }
+      formData.append("client_uuid", createClientUuid("inspection"));
       formData.append("turno", turno);
       formData.append("servicio", servicio);
+
       formData.append("golpes_estado", golpesEstado);
       formData.append("gasolina_nivel", gasolinaNivel);
       formData.append("aceite_estado", aceiteEstado);
@@ -259,8 +313,10 @@ export default function UnitInspectionSimple({
         throw new Error(data?.error || "No se pudo guardar la inspección");
       }
 
-      setMessage("Inspección registrada correctamente.");
+      setMessage("Inspección registrada correctamente. El recordatorio de la siguiente revisión se actualizará automáticamente.");
       resetForm();
+      window.dispatchEvent(new CustomEvent("jlbs:inspection-updated"));
+      onCompleted?.();
     } catch (err: any) {
       setError(err?.message || "Error al guardar inspección");
     } finally {
@@ -348,13 +404,95 @@ export default function UnitInspectionSimple({
                 Unidad asignada
               </label>
 
+              {manualMode ? (
+                <select
+                  value={unidadId ?? ""}
+                  onChange={(e) => {
+                    const selectedId = Number(e.target.value) || null;
+                    const selectedUnit = availableUnits.find(
+                      (unit: any) => Number(unit.id) === selectedId
+                    );
+                    setUnidadId(selectedId);
+                    setUnidad(String(selectedUnit?.nombre || ""));
+                  }}
+                  className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900 outline-none"
+                >
+                  <option value="">Selecciona unidad</option>
+
+                  {availableUnits.map((unit: any) => (
+                    <option key={unit.id} value={unit.id}>
+                      {unit.nombre}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">
+                  {loadingAsignacion
+                    ? "Cargando unidad..."
+                    : unidad || "Sin unidad asignada"}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">
+                Turno asignado
+              </label>
+
               <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">
-                {loadingUnidad ? "Cargando unidad..." : unidad || "Sin unidad asignada"}
+                {manualMode ? (
+                  <select
+                    value={turno}
+                    onChange={(e) => setTurno(e.target.value)}
+                    className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900 outline-none"
+                  >
+                    <option value="">Selecciona turno</option>
+
+                    {availableShifts.map((shift: any) => (
+                      <option key={shift.id} value={shift.nombre}>
+                        {shift.nombre}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">
+                    {loadingAsignacion
+                      ? "Cargando turno..."
+                      : turno || "Sin turno asignado"}
+                  </div>
+                )}
               </div>
             </div>
 
-            {renderSelect("Turno", turno, setTurno, TURNOS)}
-            {renderSelect("Servicio", servicio, setServicio, SERVICIOS)}
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">
+                Servicio asignado
+              </label>
+
+              <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">
+                {manualMode ? (
+                  <select
+                    value={servicio}
+                    onChange={(e) => setServicio(e.target.value)}
+                    className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900 outline-none"
+                  >
+                    <option value="">Selecciona servicio</option>
+
+                    {availableServices.map((service: any) => (
+                      <option key={service.id} value={service.nombre}>
+                        {service.nombre}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">
+                    {loadingAsignacion
+                      ? "Cargando servicio..."
+                      : servicio || "Sin servicio asignado"}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -474,14 +612,14 @@ export default function UnitInspectionSimple({
 
         <button
           type="submit"
-          disabled={loading || loadingUnidad || !unidad}
+          disabled={loading || loadingAsignacion || !unidad || !turno || !servicio}
           className="py-4 rounded-2xl font-bold text-sm border transition shadow-sm w-full bg-[#0dcaf2] text-white border-[#0dcaf2] disabled:opacity-60"
         >
           {loading ? "Guardando..." : "REGISTRAR INSPECCIÓN"}
         </button>
       </form>
 
-      <CameraPunchModal
+      <InspectionPhotoModal
         open={openCameraModal}
         title="Evidencia de inspección"
         subtitle="La foto incluirá hora, ubicación, servicio, unidad y turno."

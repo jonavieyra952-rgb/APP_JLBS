@@ -4,6 +4,8 @@ import path from "path";
 import multer from "multer";
 import { pool } from "../db";
 import { requireAuth, requireRole, AuthRequest } from "../middleware/authMiddleware";
+import { io } from "../server";
+import { transporter } from "../mailer";
 
 const router = Router();
 
@@ -29,6 +31,175 @@ const upload = multer({
   },
 });
 
+function normalizeOptionalNumber(value: any): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function normalizeTrackingDeviceId(value: unknown): string | null {
+  const normalized = String(value || "").trim().slice(0, 80);
+  return normalized || null;
+}
+
+type SupervisorCoverageMode = "todos" | "especificos";
+
+type SupervisionAccess = {
+  role: "supervisor" | "admin";
+  coverage: SupervisorCoverageMode;
+  serviceIds: number[];
+};
+
+function normalizeSupervisorCoverage(value: any): SupervisorCoverageMode {
+  return String(value || "todos").trim().toLowerCase() === "especificos"
+    ? "especificos"
+    : "todos";
+}
+
+async function getSupervisionAccess(userId: number): Promise<SupervisionAccess> {
+  const [userRows]: any = await pool.query(
+    `SELECT
+       id,
+       role,
+       COALESCE(supervisor_cobertura, 'todos') AS supervisor_cobertura
+     FROM usuarios
+     WHERE id = ?
+       AND COALESCE(eliminado, 0) = 0
+       AND activo = 1
+     LIMIT 1`,
+    [userId],
+  );
+
+  if (userRows.length === 0) {
+    throw new Error("Usuario no encontrado o inactivo.");
+  }
+
+  const role = String(userRows[0].role || "").trim().toLowerCase();
+
+  if (role === "admin") {
+    return {
+      role: "admin",
+      coverage: "todos",
+      serviceIds: [],
+    };
+  }
+
+  if (role !== "supervisor") {
+    throw new Error("El usuario no tiene permisos de supervisión.");
+  }
+
+  const coverage = normalizeSupervisorCoverage(
+    userRows[0].supervisor_cobertura,
+  );
+
+  if (coverage === "todos") {
+    return {
+      role: "supervisor",
+      coverage: "todos",
+      serviceIds: [],
+    };
+  }
+
+  const [serviceRows]: any = await pool.query(
+    `SELECT servicio_id
+     FROM supervisor_servicios
+     WHERE supervisor_id = ?
+     ORDER BY servicio_id ASC`,
+    [userId],
+  );
+
+  return {
+    role: "supervisor",
+    coverage: "especificos",
+    serviceIds: serviceRows
+      .map((row: any) => Number(row.servicio_id))
+      .filter((id: number) => Number.isInteger(id) && id > 0),
+  };
+}
+
+function canAccessService(
+  access: SupervisionAccess,
+  serviceId: number,
+): boolean {
+  if (access.role === "admin") return true;
+  if (access.coverage === "todos") return true;
+  return access.serviceIds.includes(Number(serviceId));
+}
+
+router.get(
+  "/supervision/services",
+  requireAuth,
+  requireRole("supervisor", "admin"),
+  async (req: AuthRequest, res) => {
+    try {
+      const userId = Number(req.user?.id);
+
+      if (!userId || !Number.isFinite(userId)) {
+        return res.status(401).json({
+          success: false,
+          error: "No autorizado",
+        });
+      }
+
+      const access = await getSupervisionAccess(userId);
+
+      if (
+        access.role === "supervisor" &&
+        access.coverage === "especificos" &&
+        access.serviceIds.length === 0
+      ) {
+        return res.json({
+          success: true,
+          coverage: access.coverage,
+          services: [],
+        });
+      }
+
+      let sql = `
+        SELECT
+          id,
+          nombre,
+          direccion,
+          gps_lat AS lat,
+          gps_lng AS lng
+        FROM servicios
+        WHERE activo = 1
+      `;
+
+      const params: any[] = [];
+
+      if (
+        access.role === "supervisor" &&
+        access.coverage === "especificos"
+      ) {
+        const placeholders = access.serviceIds.map(() => "?").join(", ");
+        sql += ` AND id IN (${placeholders})`;
+        params.push(...access.serviceIds);
+      }
+
+      sql += ` ORDER BY nombre ASC`;
+
+      const [rows]: any = await pool.query(sql, params);
+
+      return res.json({
+        success: true,
+        coverage: access.coverage,
+        services: rows,
+      });
+    } catch (err: any) {
+      console.error(
+        "[SUPERVISION SERVICES ERROR]",
+        err?.message || err,
+      );
+
+      return res.status(500).json({
+        success: false,
+        error: "Error al obtener los servicios disponibles.",
+      });
+    }
+  },
+);
+
 router.post(
   "/supervision/report",
   requireAuth,
@@ -46,12 +217,13 @@ router.post(
 
       const {
         servicio_id,
-        turno,
         novedades,
         lat,
         lng,
         tipo,
         hay_incidencia,
+        scheduled_supervision_id,
+        tracking_device_id,
       } = req.body || {};
 
       if (!uploadedFile) {
@@ -61,11 +233,11 @@ router.post(
         });
       }
 
-      if (!servicio_id || !turno || !tipo) {
+      if (!servicio_id || !tipo) {
         fs.unlink(uploadedFile.path, () => {});
         return res.status(400).json({
           success: false,
-          error: "Faltan datos (servicio_id, turno, tipo)",
+          error: "Faltan datos (servicio_id, tipo)",
         });
       }
 
@@ -79,14 +251,6 @@ router.post(
         });
       }
 
-      if (!["Matutino", "Nocturno"].includes(String(turno))) {
-        fs.unlink(uploadedFile.path, () => {});
-        return res.status(400).json({
-          success: false,
-          error: "Turno inválido",
-        });
-      }
-
       const servicioIdNum = Number(servicio_id);
       if (!Number.isFinite(servicioIdNum)) {
         fs.unlink(uploadedFile.path, () => {});
@@ -95,6 +259,9 @@ router.post(
           error: "Servicio inválido",
         });
       }
+
+      const scheduledSupervisionIdNum = normalizeOptionalNumber(scheduled_supervision_id);
+      const trackingDeviceId = normalizeTrackingDeviceId(tracking_device_id);
 
       const hayIncidenciaNorm =
         Number(hay_incidencia) === 1 || String(hay_incidencia).trim() === "1" ? 1 : 0;
@@ -127,7 +294,7 @@ router.post(
 
       const servicio = serviceRows[0];
 
-      if (servicio.activo !== 1) {
+      if (Number(servicio.activo) !== 1) {
         fs.unlink(uploadedFile.path, () => {});
         return res.status(400).json({
           success: false,
@@ -135,24 +302,93 @@ router.post(
         });
       }
 
+      const access = await getSupervisionAccess(Number(userId));
+
+      if (!canAccessService(access, Number(servicio.id))) {
+        fs.unlink(uploadedFile.path, () => {});
+        return res.status(403).json({
+          success: false,
+          error:
+            "Este servicio no pertenece a tu cobertura de supervisión.",
+        });
+      }
+
+      let scheduledSupervisionToUse: number | null = scheduledSupervisionIdNum;
+
+      if (scheduledSupervisionIdNum) {
+        const [scheduledRows]: any = await pool.query(
+          `SELECT id, supervisor_id, servicio_id, estado
+           FROM supervision_programada
+           WHERE id = ?
+           LIMIT 1`,
+          [scheduledSupervisionIdNum]
+        );
+
+        if (scheduledRows.length === 0) {
+          fs.unlink(uploadedFile.path, () => {});
+          return res.status(404).json({
+            success: false,
+            error: "La supervisión programada no existe.",
+          });
+        }
+
+        const scheduled = scheduledRows[0];
+
+        if (Number(scheduled.supervisor_id) !== Number(userId)) {
+          fs.unlink(uploadedFile.path, () => {});
+          return res.status(403).json({
+            success: false,
+            error: "Esta supervisión programada no está asignada a tu usuario.",
+          });
+        }
+
+        if (Number(scheduled.servicio_id) !== Number(servicio.id)) {
+          fs.unlink(uploadedFile.path, () => {});
+          return res.status(400).json({
+            success: false,
+            error: "El servicio no coincide con la supervisión programada.",
+          });
+        }
+
+        if (String(scheduled.estado || "").toLowerCase() === "cancelada") {
+          fs.unlink(uploadedFile.path, () => {});
+          return res.status(400).json({
+            success: false,
+            error: "No puedes atender una supervisión programada cancelada.",
+          });
+        }
+      }
+
+      /*
+       * Un supervisor sólo puede mantener una supervisión abierta a la vez.
+       * Esto hace que el estado GPS tenga una única entrada activa y evita
+       * que una segunda entrada en otro servicio deje dos monitoreos abiertos.
+       */
       const [lastRows]: any = await pool.query(
-        `SELECT id, tipo, hora
+        `SELECT
+           id,
+           tipo,
+           hora,
+           servicio_id,
+           scheduled_supervision_id
          FROM supervisiones
-         WHERE user_id = ? AND servicio_id = ?
+         WHERE user_id = ?
          ORDER BY hora DESC, id DESC
          LIMIT 1`,
-        [userId, servicio.id]
+        [userId]
       );
 
       const lastMove = lastRows.length > 0 ? lastRows[0] : null;
-      const lastTipo = lastMove ? String(lastMove.tipo || "").toUpperCase().trim() : null;
+      const lastTipo = lastMove
+        ? String(lastMove.tipo || "").toUpperCase().trim()
+        : null;
 
       if (tipoNorm === "IN" && lastTipo === "IN") {
         fs.unlink(uploadedFile.path, () => {});
         return res.status(409).json({
           success: false,
           error:
-            "Ya tienes una entrada de supervisión abierta en este servicio. Primero registra la salida.",
+            "Ya tienes una entrada de supervisión abierta. Primero registra la salida.",
         });
       }
 
@@ -170,8 +406,21 @@ router.post(
           return res.status(409).json({
             success: false,
             error:
-              "Ya no hay una entrada abierta para este servicio. No puedes registrar otra salida.",
+              "Ya no hay una entrada abierta. No puedes registrar otra salida.",
           });
+        }
+
+        if (Number(lastMove.servicio_id) !== Number(servicio.id)) {
+          fs.unlink(uploadedFile.path, () => {});
+          return res.status(409).json({
+            success: false,
+            error:
+              "La salida debe registrarse en el mismo servicio de la entrada abierta.",
+          });
+        }
+
+        if (!scheduledSupervisionToUse && lastMove?.scheduled_supervision_id) {
+          scheduledSupervisionToUse = Number(lastMove.scheduled_supervision_id);
         }
       }
 
@@ -191,22 +440,22 @@ router.post(
           servicio_id,
           servicio_nombre,
           tipo,
-          turno,
           novedades,
           hay_incidencia,
           lat,
           lng,
           foto_url,
           fecha,
-          hora
+          hora,
+          scheduled_supervision_id,
+          tracking_device_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           servicio.id,
           servicio.nombre,
           tipoNorm,
-          String(turno),
           novedadesNorm,
           hayIncidenciaNorm,
           latFinal,
@@ -214,8 +463,103 @@ router.post(
           foto_url,
           fecha,
           now,
+          scheduledSupervisionToUse,
+          tipoNorm === "IN" ? trackingDeviceId : null,
         ]
       );
+
+              // obtener nombre del supervisor
+        const [userRows]: any = await pool.query(
+          `SELECT nombre, email 
+          FROM usuarios 
+          WHERE id = ? 
+          LIMIT 1`,
+          [userId]
+        );
+
+        const supervisor = userRows[0];
+
+        // detectar si escribió novedad
+        const tieneNovedad =
+          novedadesNorm &&
+          novedadesNorm.trim() !== "";
+
+        // mensaje dinámico
+        let mensaje = "";
+
+        if (tipoNorm === "IN") {
+          mensaje = tieneNovedad
+            ? `${supervisor.nombre} registró entrada con novedad en supervisión`
+            : `${supervisor.nombre} registró entrada de supervisión`;
+        }
+
+        if (tipoNorm === "OUT") {
+          mensaje = tieneNovedad
+            ? `${supervisor.nombre} registró salida con novedad en supervisión`
+            : `${supervisor.nombre} registró salida de supervisión`;
+        }
+
+            await pool.query(
+        `
+        INSERT INTO notificaciones (
+          tipo,
+          mensaje,
+          referencia_id,
+          leida,
+          vista
+        )
+        VALUES (?, ?, ?, 0, 0)
+        `,
+        [
+          tipoNorm === "IN"
+            ? "supervision_entrada"
+            : "supervision_salida",
+          mensaje,
+          result.insertId
+        ]
+      );
+
+      io.emit("supervision:estado", {
+          tipo: tipoNorm,
+          mensaje,
+          nombre: supervisor.nombre
+        });
+
+        await transporter.sendMail({
+          from: process.env.SMTP_FROM || process.env.SMTP_USER,
+          to: "seguridad@jlbservicios.com",
+          subject: "Nueva supervisión registrada",
+          html: `
+            <div style="font-family: Arial;">
+              <h2>Supervisión registrada</h2>
+              
+              <p><b>Supervisor:</b> ${supervisor.nombre}</p>
+              <p><b>Correo:</b> ${supervisor.email}</p>
+              <p><b>Servicio:</b> ${servicio.nombre}</p>
+              <p><b>Movimiento:</b> ${
+                tipoNorm === "IN" ? "Entrada" : "Salida"
+              }</p>
+              <p><b>Fecha:</b> ${fecha}</p>
+              <p><b>Hora:</b> ${now.toLocaleTimeString()}</p>
+              <p><b>Novedades:</b> ${
+                novedadesNorm || "Sin novedades"
+              }</p>
+            </div>
+          `,
+        });
+
+      if (tipoNorm === "OUT" && scheduledSupervisionToUse) {
+        await pool.query(
+          `UPDATE supervision_programada
+           SET estado = 'realizada',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?
+             AND supervisor_id = ?
+             AND servicio_id = ?
+             AND estado <> 'cancelada'`,
+          [scheduledSupervisionToUse, userId, servicio.id]
+        );
+      }
 
       return res.json({
         success: true,
@@ -225,7 +569,6 @@ router.post(
           servicio_id: servicio.id,
           servicio_nombre: servicio.nombre,
           tipo: tipoNorm,
-          turno: String(turno),
           novedades: novedadesNorm,
           hay_incidencia: hayIncidenciaNorm,
           lat: latFinal,
@@ -233,6 +576,9 @@ router.post(
           foto_url,
           fecha,
           hora: now,
+          scheduled_supervision_id: scheduledSupervisionToUse,
+          tracking_device_id:
+            tipoNorm === "IN" ? trackingDeviceId : null,
         },
       });
     } catch (err: any) {
@@ -263,17 +609,18 @@ router.get(
       const [rows]: any = await pool.query(
         `SELECT
           id,
+          user_id,
           servicio_id,
           servicio_nombre,
           tipo,
-          turno,
           novedades,
           hay_incidencia,
           lat,
           lng,
           foto_url,
           fecha,
-          hora
+          hora,
+          scheduled_supervision_id
          FROM supervisiones
          WHERE user_id = ?
          ORDER BY hora DESC
@@ -298,11 +645,44 @@ router.get(
   requireRole("supervisor", "admin"),
   async (req: AuthRequest, res) => {
     try {
-      const limit = Math.min(Number(req.query.limit || 50), 200);
-      const fecha = req.query.fecha ? String(req.query.fecha).trim() : "";
-      const turno = req.query.turno ? String(req.query.turno).trim() : "";
-      const servicio = req.query.servicio ? String(req.query.servicio).trim() : "";
-      const guardiaId = req.query.guardia_id ? Number(req.query.guardia_id) : null;
+      const userId = Number(req.user?.id);
+
+      if (!userId || !Number.isFinite(userId)) {
+        return res.status(401).json({
+          success: false,
+          error: "No autorizado",
+        });
+      }
+
+      const access = await getSupervisionAccess(userId);
+
+      if (
+        access.role === "supervisor" &&
+        access.coverage === "especificos" &&
+        access.serviceIds.length === 0
+      ) {
+        return res.json({
+          success: true,
+          items: [],
+        });
+      }
+
+      const limit = Math.min(
+        Math.max(Number(req.query.limit || 50), 1),
+        200,
+      );
+
+      const fecha = req.query.fecha
+        ? String(req.query.fecha).trim()
+        : "";
+
+      const servicio = req.query.servicio
+        ? String(req.query.servicio).trim()
+        : "";
+
+      const guardiaId = req.query.guardia_id
+        ? Number(req.query.guardia_id)
+        : null;
 
       let sql = `
         SELECT
@@ -321,22 +701,84 @@ router.get(
           f.foto_url
         FROM fichajes f
         INNER JOIN usuarios u ON u.id = f.user_id
+        LEFT JOIN servicios sf ON sf.nombre = f.lugar_trabajo
         WHERE u.role = 'guard'
+          AND COALESCE(u.eliminado, 0) = 0
       `;
 
       const params: any[] = [];
+
+      if (
+        access.role === "supervisor" &&
+        access.coverage === "especificos"
+      ) {
+        const placeholdersHistorical = access.serviceIds
+          .map(() => "?")
+          .join(", ");
+
+        const placeholdersCurrent = access.serviceIds
+          .map(() => "?")
+          .join(", ");
+
+        /*
+         * Preferimos el servicio histórico del fichaje cuando puede
+         * resolverse por nombre. Para registros antiguos cuyo nombre ya
+         * no coincide con el catálogo, usamos como respaldo el servicio
+         * que actualmente tiene asignado el guardia.
+         */
+        sql += `
+          AND (
+            (
+              sf.id IS NOT NULL
+              AND sf.id IN (${placeholdersHistorical})
+            )
+            OR
+            (
+              sf.id IS NULL
+              AND u.servicio_id IN (${placeholdersCurrent})
+            )
+          )
+        `;
+
+        params.push(
+          ...access.serviceIds,
+          ...access.serviceIds,
+        );
+      }
 
       if (fecha) {
         sql += ` AND f.fecha = ?`;
         params.push(fecha);
       }
 
-      if (turno) {
-        sql += ` AND f.turno = ?`;
-        params.push(turno);
-      }
-
       if (servicio) {
+        if (
+          access.role === "supervisor" &&
+          access.coverage === "especificos"
+        ) {
+          const [requestedServiceRows]: any = await pool.query(
+            `SELECT id
+             FROM servicios
+             WHERE nombre = ?
+             LIMIT 1`,
+            [servicio],
+          );
+
+          if (
+            requestedServiceRows.length > 0 &&
+            !canAccessService(
+              access,
+              Number(requestedServiceRows[0].id),
+            )
+          ) {
+            return res.status(403).json({
+              success: false,
+              error:
+                "El servicio solicitado no pertenece a tu cobertura.",
+            });
+          }
+        }
+
         sql += ` AND f.lugar_trabajo = ?`;
         params.push(servicio);
       }
@@ -356,13 +798,17 @@ router.get(
         items: rows,
       });
     } catch (err: any) {
-      console.error("[SUPERVISION GUARDS HISTORY ERROR]", err?.message || err);
+      console.error(
+        "[SUPERVISION GUARDS HISTORY ERROR]",
+        err?.message || err,
+      );
+
       return res.status(500).json({
         success: false,
         error: "Error al obtener fichajes de guardias",
       });
     }
-  }
+  },
 );
 
 router.get(
@@ -379,14 +825,14 @@ router.get(
           s.servicio_id,
           s.servicio_nombre,
           s.tipo,
-          s.turno,
           s.novedades,
           s.hay_incidencia,
           s.lat,
           s.lng,
           s.foto_url,
           s.fecha,
-          s.hora
+          s.hora,
+          s.scheduled_supervision_id
          FROM supervisiones s
          INNER JOIN usuarios u ON u.id = s.user_id
          ORDER BY s.hora DESC

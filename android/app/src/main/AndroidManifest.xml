@@ -3,8 +3,26 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Ubicación -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
+    <!-- Servicio GPS en primer plano -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+
+    <!-- Android 13+ -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Vibración para verificaciones fotográficas y avisos operativos -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Permite mantener el procesamiento mientras el servicio GPS está activo -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Permisos existentes -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
@@ -32,15 +50,30 @@
 
         </activity>
 
+        <!--
+            Servicio GPS nativo de JLBS.
+            stopWithTask=false evita que Android lo detenga únicamente porque
+            el usuario quite la aplicación de la pantalla de recientes.
+        -->
+        <service
+            android:name=".JlbsTrackingService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="location" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
+
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
+
         </provider>
 
     </application>
+
 </manifest>

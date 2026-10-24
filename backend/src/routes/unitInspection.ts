@@ -4,26 +4,10 @@ import path from "path";
 import multer from "multer";
 import { pool } from "../db";
 import type { AuthRequest } from "../middleware/authMiddleware";
+import { sendUnitInspectionNotification } from "../mailer";
+import { io } from "../server";
 
 const router = Router();
-
-const UNIDADES_VALIDAS = [
-  "Unidad 01",
-  "Unidad 02",
-  "Unidad 03",
-  "Unidad 04",
-  "Motocicleta 01",
-];
-
-const TURNOS_VALIDOS = ["Matutino", "Nocturno"];
-
-const SERVICIOS_VALIDOS = [
-  "Notaria 190",
-  "Electro Motor Service",
-  "Tubos Tollocan",
-  "La Peninsular (Tramo Atarasquillo)",
-  "La Peninsular (Tramo Xona)",
-];
 
 const GOLPES_VALIDOS = ["Sin novedad", "Con detalle"];
 const GASOLINA_VALIDOS = ["Alto", "Medio", "Bajo"];
@@ -72,6 +56,25 @@ function safeUnlinkMany(files?: Express.Multer.File[]) {
   files.forEach((file) => safeUnlink(file.path));
 }
 
+function normalizeClientUuid(value: unknown) {
+  const normalized = String(value || "").trim();
+  return normalized ? normalized.slice(0, 64) : null;
+}
+
+async function getOpenEntry(userId: number) {
+  const [rows]: any = await pool.query(
+    `SELECT id, tipo, hora, turno, lugar_trabajo, jornada
+     FROM fichajes
+     WHERE user_id = ?
+     ORDER BY hora DESC
+     LIMIT 1`,
+    [userId]
+  );
+
+  const last = rows?.[0] || null;
+  return last && String(last.tipo).toUpperCase() === "IN" ? last : null;
+}
+
 router.get("/my-assigned-unit", async (req: AuthRequest, res) => {
   try {
     const userId = req.user?.id;
@@ -85,9 +88,21 @@ router.get("/my-assigned-unit", async (req: AuthRequest, res) => {
 
     const [rows]: any = await pool.query(
       `
-      SELECT id, nombre, email, turno, unidad_asignada
-      FROM usuarios
-      WHERE id = ?
+      SELECT
+        u.id,
+        u.nombre,
+        u.email,
+        un.id AS unidad_asignada_id,
+        un.nombre AS unidad_asignada,
+        COALESCE(un.intervalo_inspeccion_minutos, 240) AS intervalo_inspeccion_minutos,
+        COALESCE(un.primera_inspeccion_gracia_minutos, 30) AS primera_inspeccion_gracia_minutos,
+        t.nombre AS turno_asignado,
+        s.nombre AS servicio_asignado
+      FROM usuarios u
+      LEFT JOIN unidades un ON un.id = u.unidad_id
+      LEFT JOIN catalogo_turnos t ON t.id = u.turno_id
+      LEFT JOIN servicios s ON s.id = u.servicio_id
+      WHERE u.id = ?
       LIMIT 1
       `,
       [userId]
@@ -106,7 +121,20 @@ router.get("/my-assigned-unit", async (req: AuthRequest, res) => {
       success: true,
       unit: user.unidad_asignada
         ? {
+            id: Number(user.unidad_asignada_id),
             nombre: String(user.unidad_asignada).trim(),
+            intervalo_inspeccion_minutos: Number(user.intervalo_inspeccion_minutos || 240),
+            primera_inspeccion_gracia_minutos: Number(user.primera_inspeccion_gracia_minutos || 30),
+          }
+        : null,
+      shift: user.turno_asignado
+        ? {
+            nombre: String(user.turno_asignado).trim(),
+          }
+        : null,
+      service: user.servicio_asignado
+        ? {
+            nombre: String(user.servicio_asignado).trim(),
           }
         : null,
     });
@@ -119,7 +147,255 @@ router.get("/my-assigned-unit", async (req: AuthRequest, res) => {
   }
 });
 
-router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
+router.get("/options", async (_req: AuthRequest, res) => {
+  try {
+
+    /*
+      =========================
+      UNIDADES ACTIVAS
+      =========================
+    */
+    const [unitRows]: any = await pool.query(
+      `
+      SELECT
+        id,
+        nombre,
+        COALESCE(intervalo_inspeccion_minutos, 240) AS intervalo_inspeccion_minutos,
+        COALESCE(primera_inspeccion_gracia_minutos, 30) AS primera_inspeccion_gracia_minutos
+      FROM unidades
+      WHERE activa = 1
+      ORDER BY nombre ASC
+      `
+    );
+
+    /*
+      =========================
+      TURNOS ACTIVOS
+      =========================
+    */
+    const [shiftRows]: any = await pool.query(
+      `
+      SELECT
+        id,
+        nombre
+      FROM catalogo_turnos
+      WHERE activo = 1
+      ORDER BY nombre ASC
+      `
+    );
+
+    /*
+      =========================
+      SERVICIOS ACTIVOS
+      =========================
+    */
+    const [serviceRows]: any = await pool.query(
+      `
+      SELECT
+        id,
+        nombre
+      FROM servicios
+      WHERE activo = 1
+      ORDER BY nombre ASC
+      `
+    );
+
+    return res.json({
+      success: true,
+      units: unitRows,
+      shifts: shiftRows,
+      services: serviceRows,
+    });
+
+  } catch (err: any) {
+
+    console.error(
+      "[UNIT INSPECTION OPTIONS ERROR]",
+      err?.message || err
+    );
+
+    return res.status(500).json({
+      success: false,
+      error: "Error al obtener opciones de inspección",
+    });
+  }
+});
+
+
+router.get("/current-status", async (req: AuthRequest, res) => {
+  try {
+    const userId = req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({ success: false, error: "No autorizado" });
+    }
+
+    const openEntry = await getOpenEntry(Number(userId));
+
+    const [assignmentRows]: any = await pool.query(
+      `SELECT
+         u.unidad_id,
+         un.nombre AS unidad_nombre,
+         COALESCE(un.intervalo_inspeccion_minutos, 240) AS intervalo_inspeccion_minutos,
+         COALESCE(un.primera_inspeccion_gracia_minutos, 30) AS primera_inspeccion_gracia_minutos
+       FROM usuarios u
+       LEFT JOIN unidades un ON un.id = u.unidad_id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [userId]
+    );
+
+    const assignment = assignmentRows?.[0] || null;
+
+    if (!openEntry) {
+      return res.json({
+        success: true,
+        in_shift: false,
+        requires_inspection: false,
+        assigned_unit: assignment?.unidad_id
+          ? {
+              id: Number(assignment.unidad_id),
+              nombre: String(assignment.unidad_nombre || ""),
+            }
+          : null,
+        effective_unit: null,
+        latest_inspection: null,
+        interval_minutes: Number(assignment?.intervalo_inspeccion_minutos || 240),
+        first_grace_minutes: Number(
+          assignment?.primera_inspeccion_gracia_minutos || 30
+        ),
+        due_at: null,
+        overdue: false,
+        message: "No hay un turno abierto.",
+      });
+    }
+
+    const assignedUnitId = assignment?.unidad_id ? Number(assignment.unidad_id) : null;
+
+    const [inspectionRows]: any = await pool.query(
+      `SELECT
+         iu.id,
+         iu.unidad_id,
+         iu.unidad,
+         iu.hora,
+         iu.fecha,
+         COALESCE(iun.intervalo_inspeccion_minutos, 240) AS unidad_intervalo_inspeccion_minutos,
+         COALESCE(iun.primera_inspeccion_gracia_minutos, 30) AS unidad_primera_inspeccion_gracia_minutos
+       FROM inspecciones_unidad iu
+       LEFT JOIN unidades iun ON iun.id = iu.unidad_id
+       WHERE iu.user_id = ?
+         AND iu.fichaje_entrada_id = ?
+         AND (? IS NULL OR iu.unidad_id = ?)
+       ORDER BY iu.hora DESC
+       LIMIT 1`,
+      [userId, openEntry.id, assignedUnitId, assignedUnitId]
+    );
+
+    const latestInspection = inspectionRows?.[0] || null;
+    const requiresInspection = Boolean(assignedUnitId || latestInspection);
+    const intervalMinutes = assignedUnitId
+      ? Number(assignment?.intervalo_inspeccion_minutos || 240)
+      : Number(latestInspection?.unidad_intervalo_inspeccion_minutos || 240);
+
+    const graceMinutes = assignedUnitId
+      ? Number(assignment?.primera_inspeccion_gracia_minutos || 30)
+      : Number(latestInspection?.unidad_primera_inspeccion_gracia_minutos || 30);
+
+    let dueAt: Date | null = null;
+
+    if (requiresInspection) {
+      if (latestInspection?.hora) {
+        dueAt = new Date(latestInspection.hora);
+        dueAt.setMinutes(dueAt.getMinutes() + intervalMinutes);
+      } else {
+        dueAt = new Date(openEntry.hora);
+        dueAt.setMinutes(dueAt.getMinutes() + graceMinutes);
+      }
+    }
+
+    const overdue = Boolean(dueAt && Date.now() >= dueAt.getTime());
+    const effectiveUnit = assignedUnitId
+      ? {
+          id: assignedUnitId,
+          nombre: String(assignment?.unidad_nombre || ""),
+          source: "assigned",
+        }
+      : latestInspection
+        ? {
+            id: latestInspection.unidad_id ? Number(latestInspection.unidad_id) : null,
+            nombre: String(latestInspection.unidad || ""),
+            source: "manual",
+          }
+        : null;
+
+    return res.json({
+      success: true,
+      in_shift: true,
+      open_entry: openEntry,
+      requires_inspection: requiresInspection,
+      assigned_unit: assignedUnitId
+        ? {
+            id: assignedUnitId,
+            nombre: String(assignment?.unidad_nombre || ""),
+          }
+        : null,
+      effective_unit: effectiveUnit,
+      latest_inspection: latestInspection,
+      interval_minutes: intervalMinutes,
+      first_grace_minutes: graceMinutes,
+      due_at: dueAt ? dueAt.toISOString() : null,
+      overdue,
+      message: !requiresInspection
+        ? "No hay una unidad asignada ni una inspección manual activa en este turno."
+        : overdue
+          ? "La inspección de la unidad está vencida."
+          : latestInspection
+            ? "La inspección de la unidad está al corriente."
+            : "La primera inspección de la unidad está pendiente.",
+    });
+  } catch (err: any) {
+    console.error("[CURRENT UNIT INSPECTION STATUS ERROR]", err?.message || err);
+    return res.status(500).json({
+      success: false,
+      error: "No se pudo consultar el estado de inspección.",
+    });
+  }
+});
+
+router.post(
+  "/",
+
+  (req, res, next) => {
+    upload.array("fotos", 6)(
+      req as any,
+      res as any,
+      (err: any) => {
+
+        /*
+        =========================
+        CAPTURA ERRORES MULTER
+        =========================
+        */
+        if (err) {
+          console.error(
+            "[MULTER ERROR]",
+            err
+          );
+
+          return res.status(400).json({
+            success: false,
+            error:
+              err.message ||
+              "Error al subir imágenes"
+          });
+        }
+
+        next();
+      }
+    );
+  },
+
+  async (req: AuthRequest, res) => {
   const uploadedFiles = ((req as any).files || []) as Express.Multer.File[];
 
   try {
@@ -134,8 +410,11 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
     }
 
     const {
+      unidad,
+      unidad_id,
       turno,
       servicio,
+      client_uuid,
       golpes_estado,
       gasolina_nivel,
       aceite_estado,
@@ -150,8 +429,6 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
     } = req.body || {};
 
     if (
-      !turno ||
-      !servicio ||
       !golpes_estado ||
       !gasolina_nivel ||
       !aceite_estado ||
@@ -171,8 +448,6 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
       });
     }
 
-    const turnoNorm = String(turno).trim();
-    const servicioNorm = String(servicio).trim();
     const golpesNorm = String(golpes_estado).trim();
     const gasolinaNorm = String(gasolina_nivel).trim();
     const aceiteNorm = String(aceite_estado).trim();
@@ -184,22 +459,6 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
     const limpiezaNorm = String(limpieza_estado).trim();
     const nivelAguaNorm = String(nivel_agua_estado).trim();
     const observacionesNorm = String(observaciones).trim();
-
-    if (!TURNOS_VALIDOS.includes(turnoNorm)) {
-      safeUnlinkMany(uploadedFiles);
-      return res.status(400).json({
-        success: false,
-        error: "Turno inválido",
-      });
-    }
-
-    if (!SERVICIOS_VALIDOS.includes(servicioNorm)) {
-      safeUnlinkMany(uploadedFiles);
-      return res.status(400).json({
-        success: false,
-        error: "Servicio inválido",
-      });
-    }
 
     if (!GOLPES_VALIDOS.includes(golpesNorm)) {
       safeUnlinkMany(uploadedFiles);
@@ -291,9 +550,21 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
 
     const [userRows]: any = await pool.query(
       `
-      SELECT id, nombre, turno, unidad_asignada
-      FROM usuarios
-      WHERE id = ?
+      SELECT
+        u.id,
+        u.nombre,
+        u.email,
+        u.numero_empleado,
+        u.unidad_id AS unidad_asignada_id,
+        un.nombre AS unidad_asignada,
+        COALESCE(un.intervalo_inspeccion_minutos, 240) AS intervalo_inspeccion_minutos,
+        t.nombre AS turno_asignado,
+        s.nombre AS servicio_asignado
+      FROM usuarios u
+      LEFT JOIN unidades un ON un.id = u.unidad_id
+      LEFT JOIN catalogo_turnos t ON t.id = u.turno_id
+      LEFT JOIN servicios s ON s.id = u.servicio_id
+      WHERE u.id = ?
       LIMIT 1
       `,
       [userId]
@@ -309,23 +580,142 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
       });
     }
 
-    const unidadAsignada = String(user.unidad_asignada || "").trim();
+/*
+=====================================
+DATOS ASIGNADOS POR ADMIN
+=====================================
+*/
+const unidadAsignada = String(user.unidad_asignada || "").trim();
+const turnoAsignado = String(user.turno_asignado || "").trim();
+const servicioAsignado = String(user.servicio_asignado || "").trim();
 
-    if (!unidadAsignada) {
-      safeUnlinkMany(uploadedFiles);
-      return res.status(400).json({
-        success: false,
-        error: "No tienes una unidad asignada. Contacta al administrador.",
-      });
+/*
+=====================================
+DATOS MANUALES DEL GUARDIA
+=====================================
+*/
+const unidadManual = String(unidad || "").trim();
+const turnoManual = String(turno || "").trim();
+const servicioManual = String(servicio || "").trim();
+
+/*
+=====================================
+PRIORIDAD
+Si llega valor manual usarlo.
+Si no existe usar asignado.
+=====================================
+*/
+
+const unidadFinal =
+  unidadManual.trim() !== ""
+    ? unidadManual
+    : unidadAsignada;
+
+const turnoFinal =
+  turnoManual.trim() !== ""
+    ? turnoManual
+    : turnoAsignado;
+
+const servicioFinal =
+  servicioManual.trim() !== ""
+    ? servicioManual
+    : servicioAsignado;
+
+
+/*
+========================
+DEBUG TEMPORAL
+========================
+*/
+
+console.log(
+  "[INSPECCION DATOS]"
+);
+
+console.log({
+  unidadAsignada,
+  unidadManual,
+  unidadFinal,
+
+  turnoAsignado,
+  turnoManual,
+  turnoFinal,
+
+  servicioAsignado,
+  servicioManual,
+  servicioFinal
+});
+
+/*
+=====================================
+VALIDACIONES
+=====================================
+*/
+if (!unidadFinal) {
+  safeUnlinkMany(uploadedFiles);
+
+  return res.status(400).json({
+    success: false,
+    error: "Debes seleccionar una unidad.",
+  });
+}
+
+if (!turnoFinal) {
+  safeUnlinkMany(uploadedFiles);
+
+  return res.status(400).json({
+    success: false,
+    error: "Debes seleccionar un turno.",
+  });
+}
+
+if (!servicioFinal) {
+  safeUnlinkMany(uploadedFiles);
+
+  return res.status(400).json({
+    success: false,
+    error: "Debes seleccionar un servicio.",
+  });
+}
+
+    const clientUuid = normalizeClientUuid(client_uuid);
+
+    if (clientUuid) {
+      const [existingRows]: any = await pool.query(
+        `SELECT id, user_id, unidad_id, fichaje_entrada_id, unidad, turno, servicio, fecha, hora
+         FROM inspecciones_unidad
+         WHERE user_id = ? AND client_uuid = ?
+         LIMIT 1`,
+        [userId, clientUuid]
+      );
+
+      if (existingRows.length > 0) {
+        safeUnlinkMany(uploadedFiles);
+        return res.json({
+          success: true,
+          duplicate: true,
+          item: existingRows[0],
+        });
+      }
     }
 
-    if (!UNIDADES_VALIDAS.includes(unidadAsignada)) {
-      safeUnlinkMany(uploadedFiles);
-      return res.status(400).json({
-        success: false,
-        error: "La unidad asignada del usuario no es válida.",
-      });
+    const manualUnitIdRaw = Number(unidad_id);
+    let unidadIdFinal = Number.isFinite(manualUnitIdRaw) && manualUnitIdRaw > 0
+      ? manualUnitIdRaw
+      : user.unidad_asignada_id
+        ? Number(user.unidad_asignada_id)
+        : null;
+
+    if (!unidadIdFinal && unidadFinal) {
+      const [unitRows]: any = await pool.query(
+        `SELECT id FROM unidades WHERE nombre = ? LIMIT 1`,
+        [unidadFinal]
+      );
+      unidadIdFinal = unitRows?.[0]?.id ? Number(unitRows[0].id) : null;
     }
+
+    const openEntry = await getOpenEntry(Number(userId));
+    const fichajeEntradaId = openEntry?.id ? Number(openEntry.id) : null;
 
     const hayIncidencia =
       golpesNorm === "Con detalle" ||
@@ -352,6 +742,9 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
     const [result]: any = await pool.query(
       `INSERT INTO inspecciones_unidad (
         user_id,
+        unidad_id,
+        fichaje_entrada_id,
+        client_uuid,
         unidad,
         turno,
         servicio,
@@ -369,12 +762,15 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
         foto_url,
         fecha,
         hora
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         userId,
-        unidadAsignada,
-        turnoNorm,
-        servicioNorm,
+        unidadIdFinal,
+        fichajeEntradaId,
+        clientUuid,
+        unidadFinal,
+        turnoFinal,
+        servicioFinal,
         golpesNorm,
         gasolinaNorm,
         aceiteNorm,
@@ -386,11 +782,13 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
         limpiezaNorm,
         nivelAguaNorm,
         observacionesNorm,
+
         uploadedFiles[0]
-          ? `/uploads/inspecciones_unidad/${uploadedFiles[0].filename}`
-          : null,
+            ? `/uploads/inspecciones_unidad/${uploadedFiles[0].filename}`
+            : null,
+
         fecha,
-        now,
+        now
       ]
     );
 
@@ -409,14 +807,86 @@ router.post("/", upload.array("fotos", 6), async (req: AuthRequest, res) => {
       );
     }
 
+    const inspectionHasIncident = hayIncidencia;
+    const inspectionMessage =
+      `${String(user.nombre || "Guardia")} registró la inspección de ` +
+      `${unidadFinal} ${inspectionHasIncident ? "con incidencias" : "sin incidencias"}`;
+
+    /*
+     * La inspección ya quedó guardada. Una falla secundaria al crear la
+     * notificación no debe hacer que el teléfono repita el formulario y
+     * genere otra inspección.
+     */
+    try {
+      await pool.query(
+        `INSERT INTO notificaciones (
+           tipo,
+           mensaje,
+           referencia_id
+         ) VALUES (?, ?, ?)`,
+        [
+          "inspeccion_unidad",
+          inspectionMessage,
+          inspeccionId,
+        ]
+      );
+
+      io.emit("unit:inspection", {
+        id: inspeccionId,
+        user_id: Number(userId),
+        guardia_nombre: String(user.nombre || "Guardia"),
+        numero_empleado: String(user.numero_empleado || ""),
+        unidad: unidadFinal,
+        servicio: servicioFinal,
+        turno: turnoFinal,
+        con_incidencia: inspectionHasIncident,
+        observaciones: observacionesNorm,
+        fotos_count: uploadedFiles.length,
+        hora: now.toISOString(),
+      });
+
+      console.log("✅ Notificación de inspección enviada al panel");
+    } catch (notificationError) {
+      console.error(
+        "[UNIT INSPECTION NOTIFICATION ERROR]",
+        notificationError
+      );
+    }
+
+    void sendUnitInspectionNotification({
+      inspeccionId: Number(inspeccionId),
+      nombre: String(user.nombre || "Guardia"),
+      numeroEmpleado: String(user.numero_empleado || "Sin número"),
+      correo: String(user.email || "Sin correo"),
+      unidad: unidadFinal,
+      servicio: servicioFinal,
+      turno: turnoFinal,
+      conIncidencia: inspectionHasIncident,
+      observaciones: observacionesNorm,
+      fotosCount: uploadedFiles.length,
+      fechaHora: new Intl.DateTimeFormat("es-MX", {
+        dateStyle: "full",
+        timeStyle: "medium",
+        timeZone: "America/Mexico_City",
+      }).format(now),
+    }).catch((mailError) => {
+      console.error(
+        "[UNIT INSPECTION EMAIL ERROR]",
+        mailError
+      );
+    });
+
     return res.json({
       success: true,
       item: {
         id: inspeccionId,
         user_id: userId,
-        unidad: unidadAsignada,
-        turno: turnoNorm,
-        servicio: servicioNorm,
+        unidad_id: unidadIdFinal,
+        fichaje_entrada_id: fichajeEntradaId,
+        client_uuid: clientUuid,
+        unidad: unidadFinal,
+        turno: turnoFinal,
+        servicio: servicioFinal,
         golpes_estado: golpesNorm,
         gasolina_nivel: gasolinaNorm,
         aceite_estado: aceiteNorm,
@@ -465,6 +935,9 @@ router.get("/history", async (req: AuthRequest, res) => {
     const [rows]: any = await pool.query(
       `SELECT
          id,
+         unidad_id,
+         fichaje_entrada_id,
+         client_uuid,
          unidad,
          turno,
          servicio,
