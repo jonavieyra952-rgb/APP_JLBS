@@ -23,6 +23,10 @@ import guardOperationsRoutes, {
 } from "./routes/guardOperations";
 
 import createEmergencyRoutes from "./routes/emergencies";
+import guardDocumentsRoutes from "./routes/guardDocuments";
+import operativoRoutes, {
+  ensureOperativoSchema,
+} from "./routes/operativo";
 
 import {
   requireAuth,
@@ -300,6 +304,30 @@ app.use(
   "/api/guard-operations",
   guardOperationsRoutes,
 );
+
+/*
+ * Expediente digital del guardia ("Mis documentos").
+ * Los archivos se guardan en private_uploads/ y solo se sirven
+ * autenticados; NO quedan expuestos en /uploads.
+ */
+app.use(
+  "/api/guard-documents",
+  guardDocumentsRoutes,
+);
+
+/*
+ * Personal operativo (Recursos Humanos): entrada/salida con evidencia.
+ * Descansos y documentos reutilizan /api/guard-operations/rest-days
+ * y /api/guard-documents.
+ */
+app.use(
+  "/api/operativo",
+  operativoRoutes,
+);
+
+ensureOperativoSchema().catch((error) => {
+  console.error("[OPERATIVO SCHEMA ERROR]", error);
+});
 
 app.use(
   "/api/photo-verification",

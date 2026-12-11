@@ -19,7 +19,7 @@ export function getOperationalVerificationEmail() {
 }
 
 export function isOperationalRole(role: string) {
-  return role === "guard" || role === "supervisor";
+  return role === "guard" || role === "supervisor" || role === "operativo";
 }
 
 export function getPublicUserEmail(
@@ -42,7 +42,12 @@ export async function sendOperationalVerificationEmail(data: {
   const numeroEmpleado = String(data.numeroEmpleado || "").trim();
   const servicio = String(data.servicio || "").trim();
   const code = String(data.code || "").trim();
-  const roleLabel = data.role === "supervisor" ? "Supervisor" : "Guardia";
+  const roleLabel =
+    data.role === "supervisor"
+      ? "Supervisor"
+      : data.role === "operativo"
+        ? "Operativo (Recursos Humanos)"
+        : "Guardia";
 
   if (!numeroEmpleado || !code) {
     throw new Error(

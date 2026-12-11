@@ -19,6 +19,9 @@ import {
   Megaphone,
   CalendarCheck2,
   Siren,
+  FolderOpen,
+  ShieldCheck,
+  Menu,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { LocalNotifications } from "@capacitor/local-notifications";
@@ -44,9 +47,19 @@ import GuardRestDaysView, {
   type GuardRestDay,
 } from "./components/GuardRestDaysView";
 import GuardEmergencyView from "./components/GuardEmergencyView";
+import GuardDocumentsView, {
+  type GuardDocumentsSummary,
+} from "./components/GuardDocumentsView";
 import { usePhotoVerificationRuntime } from "./components/PhotoVerificationRuntime";
 import SupervisorScheduleSimple from "./components/SupervisorScheduleSimple";
 import AdminAttendanceView from "./components/AdminAttendanceView";
+import PrivacyInfoView from "./components/PrivacyInfoView";
+import AppMenuDrawer from "./components/AppMenuDrawer";
+import OperativoApp, {
+  OPERATIVO_CACHE_KEYS,
+  type OperativoView,
+} from "./components/OperativoApp";
+import SettingsView from "./components/SettingsView";
 import logoJLBS from "./assets/logo-jlbs.jpeg";
 import {
   getPendingNoveltyPreviews,
@@ -66,7 +79,14 @@ import {
 } from "./lib/guardTracking";
 
 type Shift = "Matutino" | "Nocturno" | "12x12" | "24x24" | "48x48";
-type UserRole = "guard" | "supervisor" | "admin";
+type UserRole = "guard" | "supervisor" | "admin" | "operativo";
+type MobileRole = "guard" | "supervisor" | "operativo";
+
+const MOBILE_ROLES: string[] = ["guard", "supervisor", "operativo"];
+
+function isMobileRole(role: unknown): role is MobileRole {
+  return MOBILE_ROLES.includes(String(role || ""));
+}
 type Screen =
   | "welcome"
   | "auth"
@@ -77,11 +97,14 @@ type Screen =
   | "unit-inspection"
   | "guard-announcements"
   | "guard-rest-days"
+  | "guard-documents"
   | "guard-emergency"
   | "supervisor"
   | "supervisor-history"
   | "supervisor-guards-history"
   | "supervisor-schedule"
+  | "privacy"
+  | "settings"
   | "admin";
 
 type AdminUserRow = {
@@ -92,6 +115,7 @@ type AdminUserRow = {
   role: UserRole;
   activo: number;
   verificado: number;
+  area?: string | null;
 };
 
 type SupervisorHistoryItem = {
@@ -202,7 +226,7 @@ type PersistedMobileSession = {
     nombre: string;
     email: string;
     turno: string;
-    role: "guard" | "supervisor";
+    role: MobileRole;
   };
   savedAt: string;
 };
@@ -247,7 +271,7 @@ function readPersistedMobileSession(): PersistedMobileSession | null {
     if (
       !parsed?.token ||
       !parsed?.user?.nombre ||
-      !["guard", "supervisor"].includes(parsed?.user?.role || "") ||
+      !isMobileRole(parsed?.user?.role) ||
       isJwtExpired(parsed.token)
     ) {
       localStorage.removeItem(MOBILE_SESSION_KEY);
@@ -398,6 +422,8 @@ export default function App() {
         ? "dashboard"
         : "welcome",
   );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [operativoView, setOperativoView] = useState<OperativoView>("home");
   const [inspectionOrigin, setInspectionOrigin] =
     useState<"dashboard" | "exit">("dashboard");
   const [resumeExitAfterInspection, setResumeExitAfterInspection] =
@@ -482,7 +508,7 @@ export default function App() {
       !isLoggedIn ||
       !authToken ||
       !isOnline ||
-      (userRole !== "guard" && userRole !== "supervisor")
+      !isMobileRole(userRole)
     ) {
       return;
     }
@@ -545,7 +571,7 @@ export default function App() {
         const role = String(data.user?.role || "") as UserRole;
 
         if (
-          !["guard", "supervisor"].includes(role) ||
+          !isMobileRole(role) ||
           Number(data.user?.activo) !== 1 ||
           Number(data.user?.verificado) !== 1
         ) {
@@ -577,7 +603,7 @@ export default function App() {
             nombre,
             email: userEmail,
             turno: userShift,
-            role: role as "guard" | "supervisor",
+            role: role as MobileRole,
           },
           savedAt: new Date().toISOString(),
         });
@@ -664,6 +690,28 @@ export default function App() {
       return [];
     }
   });
+  const [guardDocumentsSummary, setGuardDocumentsSummary] =
+    useState<GuardDocumentsSummary | null>(() => {
+      try {
+        return JSON.parse(
+          localStorage.getItem("jlbs_guard_documents_summary") || "null",
+        );
+      } catch {
+        return null;
+      }
+    });
+
+  const saveGuardDocumentsSummary = (summary: GuardDocumentsSummary) => {
+    setGuardDocumentsSummary(summary);
+    try {
+      localStorage.setItem(
+        "jlbs_guard_documents_summary",
+        JSON.stringify(summary),
+      );
+    } catch {
+      // Sin almacenamiento disponible: solo se pierde la caché del resumen.
+    }
+  };
   /*
    * El descanso de HOY se calcula desde la programación vigente que devuelve
    * el servidor. Si administración mueve o elimina la fecha, guardRestDays se
@@ -711,8 +759,16 @@ export default function App() {
   const [newUserNombre, setNewUserNombre] = useState("");
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPassword, setNewUserPassword] = useState("");
-  const [newUserTurno, setNewUserTurno] = useState<Shift>("Matutino");
+  const [newUserTurnoId, setNewUserTurnoId] = useState("");
+  const [newUserServicioId, setNewUserServicioId] = useState("");
+  const [adminShiftOptions, setAdminShiftOptions] = useState<
+    { id: number; nombre: string; descripcion?: string | null }[]
+  >([]);
+  const [adminServiceOptions, setAdminServiceOptions] = useState<
+    { id: number; nombre: string; turno_id?: number | null }[]
+  >([]);
   const [newUserRole, setNewUserRole] = useState<UserRole>("guard");
+  const [newUserArea, setNewUserArea] = useState("");
   const [creatingAdminUser, setCreatingAdminUser] = useState(false);
 
   const [scheduledSupervisionToAttend, setScheduledSupervisionToAttend] =
@@ -1101,8 +1157,16 @@ export default function App() {
         if (
           disposed ||
           !isLoggedIn ||
-          (userRole !== "guard" && userRole !== "supervisor")
+          !isMobileRole(userRole)
         ) {
+          return;
+        }
+
+        if (userRole === "operativo") {
+          if (target.screen === "rest-days") {
+            setOperativoView("rest-days");
+            setScreen("dashboard");
+          }
           return;
         }
 
@@ -1152,7 +1216,7 @@ export default function App() {
   useEffect(() => {
     if (
       !isLoggedIn ||
-      (userRole !== "guard" && userRole !== "supervisor") ||
+      !isMobileRole(userRole) ||
       !authToken ||
       !isOnline
     ) return;
@@ -1180,7 +1244,7 @@ export default function App() {
   useEffect(() => {
     if (
       !isLoggedIn ||
-      (userRole !== "guard" && userRole !== "supervisor") ||
+      !isMobileRole(userRole) ||
       !authToken
     ) return;
 
@@ -1188,6 +1252,14 @@ export default function App() {
 
     if (pendingTarget?.screen === "photo-verification") {
       // El runtime global detecta la solicitud pendiente al recuperar foco.
+      return;
+    }
+
+    if (userRole === "operativo") {
+      if (pendingTarget?.screen === "rest-days") {
+        setOperativoView("rest-days");
+        setScreen("dashboard");
+      }
       return;
     }
 
@@ -1217,6 +1289,37 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn, userRole, authToken]);
+
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      userRole !== "guard" ||
+      !authToken ||
+      !isOnline ||
+      screen !== "dashboard"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+
+    fetch(`${API_URL}/api/guard-documents`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      cache: "no-store",
+    })
+      .then((response) => response.json())
+      .then((data: any) => {
+        if (!cancelled && data?.success && data.summary) {
+          saveGuardDocumentsSummary(data.summary);
+        }
+      })
+      .catch((err) => console.warn("[GUARD DOCUMENTS SUMMARY ERROR]", err));
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoggedIn, userRole, authToken, isOnline, screen]);
 
   const fetchGuardOperationalSummary = async () => {
     if (!authToken || userRole !== "guard") return;
@@ -1824,6 +1927,38 @@ export default function App() {
       }
 
       setAdminUsers(data.users || []);
+
+      const [shiftsRes, servicesRes] = await Promise.all([
+        fetch(`${API_URL}/api/admin/shifts`, {
+          headers: { ...baseHeaders, Authorization: `Bearer ${adminToken}` },
+        }),
+        fetch(`${API_URL}/api/admin/services`, {
+          headers: { ...baseHeaders, Authorization: `Bearer ${adminToken}` },
+        }),
+      ]);
+      const shiftsData = await shiftsRes.json().catch(() => ({}));
+      const servicesData = await servicesRes.json().catch(() => ({}));
+
+      setAdminShiftOptions(
+        (shiftsData.shifts || [])
+          .filter((t: any) => Number(t.activo) === 1)
+          .map((t: any) => ({
+            id: Number(t.id),
+            nombre: String(t.nombre || ""),
+            descripcion: t.descripcion || null,
+          }))
+          .sort((a: any, b: any) => a.nombre.localeCompare(b.nombre))
+      );
+      setAdminServiceOptions(
+        (servicesData.services || [])
+          .filter((sv: any) => Number(sv.activo) === 1)
+          .map((sv: any) => ({
+            id: Number(sv.id),
+            nombre: String(sv.nombre || ""),
+            turno_id: sv.turno_id ? Number(sv.turno_id) : null,
+          }))
+          .sort((a: any, b: any) => a.nombre.localeCompare(b.nombre))
+      );
     } catch (err: any) {
       setAdminError(err?.message || "No se pudo cargar la lista de usuarios.");
     } finally {
@@ -1958,10 +2093,16 @@ export default function App() {
         },
         body: JSON.stringify({
         nombre: newUserNombre,
-        email: newUserEmail,
+        email: newUserRole === "admin" ? newUserEmail : "",
         password: newUserPassword,
-        turno: newUserRole === "guard" ? newUserTurno : null,
+        turno_id:
+          (newUserRole === "guard" || newUserRole === "supervisor") && newUserTurnoId
+            ? Number(newUserTurnoId)
+            : null,
+        servicio_id:
+          newUserRole === "guard" && newUserServicioId ? Number(newUserServicioId) : null,
         role: newUserRole,
+        area: newUserRole === "operativo" ? newUserArea.trim() : null,
       }),
       });
 
@@ -1971,12 +2112,14 @@ export default function App() {
         throw new Error(data.error || `Error al crear usuario (${response.status})`);
       }
 
-      setAdminSuccess("Usuario creado correctamente.");
+      setAdminSuccess(data.message || "Usuario creado correctamente.");
       setNewUserNombre("");
       setNewUserEmail("");
       setNewUserPassword("");
-      setNewUserTurno("Matutino");
+      setNewUserTurnoId("");
+      setNewUserServicioId("");
       setNewUserRole("guard");
+      setNewUserArea("");
 
       await fetchAdminUsers();
     } catch (err: any) {
@@ -2151,10 +2294,7 @@ export default function App() {
           setShift((nextShift as Shift) || "Matutino");
         }
 
-        if (
-          nextToken &&
-          (nextRole === "guard" || nextRole === "supervisor")
-        ) {
+        if (nextToken && isMobileRole(nextRole)) {
           writePersistedMobileSession({
             token: nextToken,
             user: {
@@ -2168,6 +2308,7 @@ export default function App() {
         }
 
         setPassword("");
+        setOperativoView("home");
         setShowCompanySplash(true);
         setScreen("dashboard");
       }
@@ -2267,7 +2408,7 @@ export default function App() {
 
     if (
       tokenToDeactivate &&
-      (roleToDeactivate === "guard" || roleToDeactivate === "supervisor") &&
+      isMobileRole(roleToDeactivate) &&
       isOnline
     ) {
       try {
@@ -2303,6 +2444,8 @@ export default function App() {
     localStorage.removeItem("jlbs_guard_rest_days");
     localStorage.removeItem("jlbs_notified_announcement_ids");
     localStorage.removeItem("jlbs_pending_announcement_reads");
+    OPERATIVO_CACHE_KEYS.forEach((key) => localStorage.removeItem(key));
+    setOperativoView("home");
     setError("");
     setIsDemoMode(false);
     setSupervisorHistoryFilter("all");
@@ -2543,12 +2686,47 @@ export default function App() {
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">Crear usuario</h2>
                   <p className="text-sm text-slate-500">
-                    Crea guardias, supervisores o administradores.
+                    Crea guardias, supervisores, operativos o administradores.
                   </p>
                 </div>
               </div>
 
               <div className="space-y-4">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
+                    Rol
+                  </label>
+                  <select
+                    value={newUserRole}
+                    onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+                    className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
+                  >
+                    <option value="guard">Guardia</option>
+                    <option value="supervisor">Supervisor</option>
+                    <option value="operativo">Operativo</option>
+                    <option value="admin">Administrador</option>
+                  </select>
+                </div>
+
+                {newUserRole === "operativo" && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
+                      Área
+                    </label>
+                    <input
+                      type="text"
+                      value={newUserArea}
+                      onChange={(e) => setNewUserArea(e.target.value)}
+                      maxLength={120}
+                      placeholder="Ej. Recursos Humanos, Monitoreo, Logística"
+                      className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
+                    />
+                    <p className="mt-2 text-[11px] text-slate-400">
+                      Escribe el área a la que será asignado el operativo.
+                    </p>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
                     Nombre
@@ -2562,6 +2740,7 @@ export default function App() {
                   />
                 </div>
 
+                {newUserRole === "admin" && (
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
                     Correo
@@ -2574,6 +2753,7 @@ export default function App() {
                     className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
                   />
                 </div>
+                )}
 
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
@@ -2588,52 +2768,81 @@ export default function App() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
-                    Turno
-                  </label>
-                  <select
-                    value={newUserTurno}
-                    onChange={(e) => setNewUserTurno(e.target.value as Shift)}
-                    className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
-                  >
-                    <option value="Matutino">Matutino</option>
-                    <option value="Nocturno">Nocturno</option>
-                  </select>
-                </div>
+                {newUserRole === "guard" && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
+                      Servicio
+                    </label>
+                    <select
+                      value={newUserServicioId}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setNewUserServicioId(value);
+                        const service = adminServiceOptions.find(
+                          (sv) => String(sv.id) === value
+                        );
+                        if (!newUserTurnoId && service?.turno_id) {
+                          setNewUserTurnoId(String(service.turno_id));
+                        }
+                      }}
+                      className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
+                    >
+                      <option value="">Selecciona un servicio</option>
+                      {adminServiceOptions.map((sv) => (
+                        <option key={sv.id} value={sv.id}>
+                          {sv.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
-                    Rol
-                  </label>
-                  <select
-                    value={newUserRole}
-                    onChange={(e) => setNewUserRole(e.target.value as UserRole)}
-                    className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
-                  >
-                    <option value="guard">Guardia</option>
-                    <option value="supervisor">Supervisor</option>
-                    <option value="admin">Administrador</option>
-                  </select>
-                </div>
+                {(newUserRole === "guard" || newUserRole === "supervisor") && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">
+                      Turno
+                    </label>
+                    <select
+                      value={newUserTurnoId}
+                      onChange={(e) => setNewUserTurnoId(e.target.value)}
+                      className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold outline-none"
+                    >
+                      <option value="">
+                        {newUserRole === "guard" ? "Selecciona un turno" : "Sin turno asignado"}
+                      </option>
+                      {adminShiftOptions.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.descripcion ? `${t.nombre} — ${t.descripcion}` : t.nombre}
+                        </option>
+                      ))}
+                    </select>
+                    {adminShiftOptions.length === 0 && (
+                      <p className="mt-2 text-[11px] text-amber-600">
+                        No hay turnos activos en el catálogo.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <button
                   onClick={handleCreateAdminUser}
                   disabled={
                     creatingAdminUser ||
                     !newUserNombre ||
-                    !newUserEmail ||
+                    (newUserRole === "admin" && !newUserEmail) ||
                     !newUserPassword ||
-                    !newUserTurno ||
+                    (newUserRole === "guard" && (!newUserTurnoId || !newUserServicioId)) ||
+                    (newUserRole === "operativo" && !newUserArea.trim()) ||
                     !newUserRole
                   }
                   className={cn(
                     "w-full py-4 rounded-2xl font-bold text-sm",
                     creatingAdminUser ||
                       !newUserNombre ||
-                      !newUserEmail ||
+                      (newUserRole === "admin" && !newUserEmail) ||
                       !newUserPassword ||
-                      !newUserTurno ||
+                      (newUserRole === "guard" && (!newUserTurnoId || !newUserServicioId)) ||
+                      (newUserRole === "operativo" && !newUserArea.trim()) ||
                       !newUserRole
                       ? "bg-slate-100 text-slate-400 cursor-not-allowed"
                       : "bg-slate-900 text-white"
@@ -2674,6 +2883,7 @@ export default function App() {
                       <th className="p-4 font-bold">Email</th>
                       <th className="p-4 font-bold">Turno</th>
                       <th className="p-4 font-bold">Rol</th>
+                      <th className="p-4 font-bold">Área</th>
                       <th className="p-4 font-bold">Estado</th>
                       <th className="p-4 font-bold">Verificado</th>
                       <th className="p-4 font-bold">Acciones</th>
@@ -2699,12 +2909,15 @@ export default function App() {
                                   ? "bg-violet-100 text-violet-700"
                                   : u.role === "supervisor"
                                   ? "bg-blue-100 text-blue-700"
+                                  : u.role === "operativo"
+                                  ? "bg-amber-100 text-amber-700"
                                   : "bg-emerald-100 text-emerald-700"
                               )}
                             >
                               {u.role}
                             </span>
                           </td>
+                          <td className="p-4">{u.area || "—"}</td>
                           <td className="p-4">
                             <span
                               className={cn(
@@ -2775,7 +2988,7 @@ export default function App() {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={8} className="p-12 text-center text-slate-400 italic">
+                        <td colSpan={9} className="p-12 text-center text-slate-400 italic">
                           No hay usuarios registrados o todavía no se cargó la lista.
                         </td>
                       </tr>
@@ -3060,13 +3273,13 @@ export default function App() {
           <div className="space-y-4">
             <div className="space-y-1">
               <label className="text-[10px] font-bold text-white/40 uppercase tracking-[0.2em] ml-1">
-                {isRegistering ? "Nombre Completo" : "Correo (para iniciar sesión)"}
+                {isRegistering ? "Nombre Completo" : "Usuario (ID) o correo"}
               </label>
               <input
                 type="text"
                 value={guardName}
                 onChange={(e) => setGuardName(e.target.value)}
-                placeholder={isRegistering ? "Ej. Juan Pérez" : "correo@ejemplo.com"}
+                placeholder={isRegistering ? "Ej. Juan Pérez" : "Ej. Guard01 / Oper01"}
                 className="w-full bg-white/10 border border-white/10 rounded-2xl p-4 text-lg text-white shadow-xl backdrop-blur-md focus:ring-2 focus:ring-[#0dcaf2] transition-all outline-none placeholder:text-white/20"
               />
             </div>
@@ -3414,6 +3627,18 @@ export default function App() {
     );
   }
 
+  if (isLoggedIn && screen === "guard-documents") {
+    return (
+      <GuardDocumentsView
+        apiUrl={API_URL}
+        token={authToken}
+        isOnline={isOnline}
+        onBack={() => setScreen("dashboard")}
+        onSummaryChange={saveGuardDocumentsSummary}
+      />
+    );
+  }
+
   if (isLoggedIn && screen === "guard-emergency") {
     return (
       <GuardEmergencyView
@@ -3535,6 +3760,54 @@ export default function App() {
     );
   }
 
+  if (
+    isLoggedIn &&
+    screen === "settings" &&
+    isMobileRole(userRole)
+  ) {
+    return (
+      <SettingsView
+        userName={guardName}
+        email={email}
+        roleLabel={
+          userRole === "supervisor"
+            ? "Supervisor"
+            : userRole === "operativo"
+              ? "Operativo · Recursos Humanos"
+              : "Guardia"
+        }
+        shift={userRole === "guard" ? shift : null}
+        isOnline={isOnline}
+        gpsConsentAccepted={userRole === "guard" ? guardTrackingConsentAccepted : null}
+        onBack={() => setScreen("dashboard")}
+        onOpenPrivacy={() => setScreen("privacy")}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
+  if (
+    isLoggedIn &&
+    screen === "privacy" &&
+    isMobileRole(userRole)
+  ) {
+    return (
+      <PrivacyInfoView
+        role={userRole}
+        onBack={() => setScreen("dashboard")}
+        gpsConsent={
+          userRole === "guard"
+            ? {
+                accepted: guardTrackingConsentAccepted,
+                version: guardTrackingConsentVersion,
+                acceptedAt: guardTrackingConsentAcceptedAt,
+              }
+            : null
+        }
+      />
+    );
+  }
+
   if (isLoggedIn && screen === "supervisor-schedule") {
     return (
       <SupervisorScheduleSimple
@@ -3545,6 +3818,23 @@ export default function App() {
           setScheduledSupervisionToAttend(item);
           setScreen("supervisor");
         }}
+      />
+    );
+  }
+
+  if (isLoggedIn && screen === "dashboard" && userRole === "operativo") {
+    return (
+      <OperativoApp
+        apiUrl={API_URL}
+        token={authToken}
+        userName={guardName}
+        isOnline={isOnline}
+        logoSrc={logoJLBS}
+        view={operativoView}
+        onViewChange={setOperativoView}
+        onOpenPrivacy={() => setScreen("privacy")}
+        onOpenSettings={() => setScreen("settings")}
+        onLogout={() => void handleLogout()}
       />
     );
   }
@@ -3561,6 +3851,27 @@ export default function App() {
           isSupervisor && supervisorTodaySummary.hasOpenEntry ? "pb-36" : "pb-6"
         )}
       >
+        {(isGuard || isSupervisor) && (
+          <AppMenuDrawer
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            userName={guardName}
+            roleLabel={isSupervisor ? "Supervisor" : "Guardia"}
+            logoSrc={logoJLBS}
+            showDocuments={isGuard}
+            documentsPending={guardDocumentsSummary?.por_atender || 0}
+            documentsCaption={
+              guardDocumentsSummary
+                ? `${guardDocumentsSummary.aprobados} de ${guardDocumentsSummary.total} aprobados`
+                : undefined
+            }
+            onOpenPrivacy={() => setScreen("privacy")}
+            onOpenDocuments={() => setScreen("guard-documents")}
+            onOpenSettings={() => setScreen("settings")}
+            onLogout={() => void handleLogout()}
+          />
+        )}
+
         <div className="flex items-start justify-between mb-8">
           <div className="space-y-2">
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.22em]">
@@ -3592,8 +3903,28 @@ export default function App() {
             </div>
           </div>
 
-          <div className="w-16 h-16 rounded-3xl bg-white shadow-md flex items-center justify-center overflow-hidden border border-slate-100">
-            <img src={logoJLBS} alt="JLBS" className="w-12 h-12 object-contain scale-110" />
+          <div className="flex flex-col items-end gap-3 shrink-0">
+            <div className="w-16 h-16 rounded-3xl bg-white shadow-md flex items-center justify-center overflow-hidden border border-slate-100">
+              <img src={logoJLBS} alt="JLBS" className="w-12 h-12 object-contain scale-110" />
+            </div>
+
+            {(isGuard || isSupervisor) && (
+              <button
+                type="button"
+                onClick={() => setMenuOpen(true)}
+                aria-label="Abrir menú"
+                className="relative w-12 h-12 rounded-2xl bg-white shadow-sm border border-slate-100 flex items-center justify-center text-slate-800 active:scale-95 transition"
+              >
+                <Menu className="w-6 h-6" />
+                {isGuard &&
+                  guardDocumentsSummary &&
+                  guardDocumentsSummary.por_atender > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center border-2 border-slate-50">
+                      {guardDocumentsSummary.por_atender}
+                    </span>
+                  )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -3849,6 +4180,7 @@ export default function App() {
             )}
           </div>
         )}
+
 
         {isGuard && (
           <div className="grid grid-cols-2 gap-3 mb-5">

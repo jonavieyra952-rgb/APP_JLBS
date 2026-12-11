@@ -13,12 +13,13 @@ import {
   markTodayRestDayPushAsSent,
   sendGuardRestDayPush,
 } from "./guardOperations";
+import { ensureOperativoSchema } from "./operativo";
 
 const router = Router();
 
 console.log("[ADMIN ROUTES] admin.ts cargado con ajustes de asistencia");
 
-const ROLES_VALIDOS = ["guard", "supervisor", "admin"] as const;
+const ROLES_VALIDOS = ["guard", "supervisor", "admin", "operativo"] as const;
 const ROLES_CON_UNIDAD = ["guard", "supervisor"] as const;
 const ROLES_CON_SERVICIO = ["guard"] as const;
 
@@ -131,6 +132,8 @@ function getMexicoDateKey(value = new Date()) {
 function getEmployeePrefix(role: string) {
   if (role === "supervisor") return "Superv";
   if (role === "admin") return "Admin";
+  // Personal operativo / Recursos Humanos: Oper01, Oper02, ...
+  if (role === "operativo") return "Oper";
 
   throw new Error("Rol inválido para generar número de empleado general");
 }
@@ -469,6 +472,8 @@ router.use(requireAuth, requireRole("admin"));
 
 router.get("/users", async (_req: AuthRequest, res) => {
   try {
+    await ensureOperativoSchema();
+
     const [rows]: any = await pool.query(
       `SELECT
          u.id,
@@ -484,7 +489,8 @@ router.get("/users", async (_req: AuthRequest, res) => {
          un.nombre AS unidad_nombre,
          u.servicio_id,
          s.nombre AS servicio_nombre,
-         COALESCE(u.supervisor_cobertura, 'todos') AS supervisor_cobertura
+         COALESCE(u.supervisor_cobertura, 'todos') AS supervisor_cobertura,
+         u.area
        FROM usuarios u
        LEFT JOIN unidades un ON un.id = u.unidad_id
        LEFT JOIN servicios s ON s.id = u.servicio_id
@@ -568,6 +574,7 @@ router.post("/users", async (req: AuthRequest, res) => {
       servicio_id,
       supervisor_cobertura,
       supervisor_servicio_ids,
+      area,
     } = req.body;
 
     if (!nombre || !password || !role) {
@@ -617,6 +624,19 @@ router.post("/users", async (req: AuthRequest, res) => {
         error: "Rol inválido",
       });
     }
+
+    await ensureOperativoSchema();
+
+    const areaNorm = String(area || "").trim().slice(0, 120);
+
+    if (roleNorm === "operativo" && !areaNorm) {
+      return res.status(400).json({
+        success: false,
+        error: "Debes escribir el área a la que se asignará el operativo.",
+      });
+    }
+
+    const areaFinal = roleNorm === "operativo" ? areaNorm : null;
 
     const isOperational = isOperationalRole(roleNorm);
 
@@ -841,9 +861,10 @@ router.post("/users", async (req: AuthRequest, res) => {
            expiracion_codigo,
            unidad_id,
            servicio_id,
-           supervisor_cobertura
+           supervisor_cobertura,
+           area
          )
-         VALUES (?, ?, ?, ?, ?, ?, 1, 0, NULL, 0, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 1, 0, NULL, 0, ?, ?, ?, ?, ?, ?)`,
         [
           numeroEmpleado,
           nombreNorm,
@@ -856,6 +877,7 @@ router.post("/users", async (req: AuthRequest, res) => {
           unidadIdFinal,
           servicioIdFinal,
           supervisorCoberturaFinal,
+          areaFinal,
         ],
       );
 
@@ -898,7 +920,9 @@ router.post("/users", async (req: AuthRequest, res) => {
           servicio:
             roleNorm === "guard"
               ? servicioNombre
-              : supervisorCoverageLabel,
+              : roleNorm === "operativo"
+                ? "Recursos Humanos"
+                : supervisorCoverageLabel,
           role: roleNorm,
         });
       } else {
@@ -948,6 +972,7 @@ router.post("/users", async (req: AuthRequest, res) => {
         servicio_id: servicioIdFinal,
         servicio_nombre: servicioNombre,
         supervisor_cobertura: supervisorCoberturaFinal,
+        area: areaFinal,
         supervisor_servicio_ids: supervisorServiceIdsFinal,
         supervisor_servicios: supervisorServicesFinal.map((service: any) => ({
           id: Number(service.id),
@@ -1066,6 +1091,10 @@ router.patch("/users/:id", async (req: AuthRequest, res) => {
         success: false,
         error: "Rol inválido",
       });
+    }
+
+    if (roleNorm === "operativo") {
+      await ensureOperativoSchema();
     }
 
     const [rows]: any = await pool.query(
@@ -1464,6 +1493,10 @@ router.patch("/users/:id/role", async (req: AuthRequest, res) => {
         success: false,
         error: "Rol inválido",
       });
+    }
+
+    if (roleNorm === "operativo") {
+      await ensureOperativoSchema();
     }
 
     const [rows]: any = await pool.query(
@@ -4020,7 +4053,7 @@ router.post("/descansos", async (req: AuthRequest, res) => {
 
     if (
       !guard ||
-      String(guard.role) !== "guard" ||
+      !["guard", "operativo"].includes(String(guard.role)) ||
       Number(guard.activo) !== 1 ||
       Number(guard.eliminado) === 1
     ) {

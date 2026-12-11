@@ -12,3 +12,8 @@ firebase-admin.json
 *firebase-adminsdk*.json
 service-account*.json
 JLBS-SECRETS/
+# Artefactos de build / despliegue
+dist-admin-web/
+deploy/apk/
+deploy/**/*.tgz
+*.apk

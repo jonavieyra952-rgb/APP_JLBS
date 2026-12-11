@@ -96,7 +96,9 @@ async function sendVerificationForUser(
       servicio:
         role === "guard"
           ? String(user.servicio_nombre || "Servicio no identificado")
-          : "Cobertura de supervisión",
+          : role === "operativo"
+            ? "Recursos Humanos"
+            : "Cobertura de supervisión",
       role,
     });
 

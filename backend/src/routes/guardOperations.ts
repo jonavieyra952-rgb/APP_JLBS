@@ -330,7 +330,7 @@ async function getGuardPushTokens(userId: number): Promise<string[]> {
      WHERE dp.user_id = ?
        AND dp.activo = 1
        AND u.activo = 1
-       AND u.role = 'guard'
+       AND u.role IN ('guard', 'operativo')
        AND COALESCE(u.eliminado, 0) = 0`,
     [userId],
   );
@@ -543,7 +543,7 @@ export async function sendTodayRestDayPushes() {
      FROM descansos_guardias d
      INNER JOIN usuarios u ON u.id = d.user_id
      WHERE d.fecha = ?
-       AND u.role = 'guard'
+       AND u.role IN ('guard', 'operativo')
        AND u.activo = 1
        AND COALESCE(u.eliminado, 0) = 0
      ORDER BY d.id ASC`,
@@ -830,13 +830,15 @@ router.post("/push/register", async (req: AuthRequest, res) => {
 
   const user = users?.[0];
   const pushAllowedRole =
-    user?.role === "guard" || user?.role === "supervisor";
+    user?.role === "guard" ||
+    user?.role === "supervisor" ||
+    user?.role === "operativo";
 
   if (!user || !pushAllowedRole || Number(user.activo) !== 1) {
     return res.status(403).json({
       success: false,
       error:
-        "Solo un guardia o supervisor activo puede registrar este dispositivo.",
+        "Solo un guardia, supervisor u operativo activo puede registrar este dispositivo.",
     });
   }
 
