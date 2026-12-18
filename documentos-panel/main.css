@@ -1,0 +1,6 @@
+@import "../src/index.css";
+@source "../src/components/AdminDocumentsView.tsx";
+
+button:not(:disabled) {
+  cursor: pointer;
+}

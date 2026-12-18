@@ -45,6 +45,7 @@ type DocumentDefinition = {
   requisitos: string[];
 };
 
+const STAFF_ROLES = ["guard", "supervisor", "operativo"];
 const EXPIRY_WARNING_DAYS = 30;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -547,19 +548,34 @@ router.get("/admin/list", async (req, res) => {
     await ensureTable();
 
     const estado = String(req.query.estado || "revision");
+    const rol = String(req.query.rol || "");
+    const q = String(req.query.q || "").trim().slice(0, 80);
     const params: any[] = [];
-    let where = "";
+    const conditions: string[] = [];
 
     if (["revision", "aprobado", "rechazado"].includes(estado)) {
-      where = "WHERE d.estado = ?";
+      conditions.push("d.estado = ?");
       params.push(estado);
     }
+
+    if (STAFF_ROLES.includes(rol)) {
+      conditions.push("u.role = ?");
+      params.push(rol);
+    }
+
+    if (q) {
+      conditions.push("(u.nombre LIKE ? OR u.numero_empleado LIKE ?)");
+      params.push(`%${q}%`, `%${q}%`);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
 
     const [rows]: any = await pool.query(
       `SELECT
          d.*,
          u.nombre AS guardia,
-         u.numero_empleado
+         u.numero_empleado,
+         u.role AS rol
        FROM documentos_guardia d
        INNER JOIN usuarios u ON u.id = d.user_id
        ${where}
@@ -575,6 +591,7 @@ router.get("/admin/list", async (req, res) => {
         user_id: Number(row.user_id),
         guardia: row.guardia,
         numero_empleado: row.numero_empleado,
+        rol: row.rol,
       };
     });
 
@@ -584,6 +601,105 @@ router.get("/admin/list", async (req, res) => {
     return res.status(500).json({
       success: false,
       error: "No se pudieron cargar los documentos.",
+    });
+  }
+});
+
+/* Expedientes: avance de documentos de cada guardia, supervisor y operativo. */
+router.get("/admin/people", async (req, res) => {
+  try {
+    await ensureTable();
+
+    const rol = String(req.query.rol || "");
+    const roles = STAFF_ROLES.includes(rol) ? [rol] : STAFF_ROLES;
+
+    const [users]: any = await pool.query(
+      `SELECT id, nombre, numero_empleado, role, activo
+       FROM usuarios
+       WHERE COALESCE(eliminado, 0) = 0 AND role IN (?)
+       ORDER BY nombre ASC`,
+      [roles],
+    );
+
+    const [docs]: any = await pool.query(`SELECT * FROM documentos_guardia`);
+
+    const docsByUser = new Map<number, Map<string, any>>();
+    for (const row of docs || []) {
+      const userId = Number(row.user_id);
+      if (!docsByUser.has(userId)) docsByUser.set(userId, new Map());
+      docsByUser.get(userId)!.set(String(row.tipo), row);
+    }
+
+    const items = (users || []).map((user: any) => {
+      const byType = docsByUser.get(Number(user.id)) || new Map();
+      const docItems = DOCUMENT_CATALOG.map((def) =>
+        serializeDocument(def, byType.get(def.tipo) || null),
+      );
+      const envios = docItems
+        .map((item) => (item.enviado_en ? new Date(item.enviado_en).getTime() : NaN))
+        .filter((time) => !Number.isNaN(time));
+      const ultimoEnvio = envios.length
+        ? new Date(Math.max(...envios)).toISOString()
+        : null;
+
+      return {
+        user_id: Number(user.id),
+        nombre: user.nombre,
+        numero_empleado: user.numero_empleado,
+        rol: user.role,
+        activo: Number(user.activo) === 1,
+        ultimo_envio: ultimoEnvio,
+        summary: buildSummary(docItems),
+      };
+    });
+
+    return res.json({ success: true, items });
+  } catch (error) {
+    console.error("[ADMIN DOCUMENT PEOPLE ERROR]", error);
+    return res.status(500).json({
+      success: false,
+      error: "No se pudieron cargar los expedientes.",
+    });
+  }
+});
+
+/* Expediente completo de una persona. */
+router.get("/admin/user/:userId", async (req, res) => {
+  try {
+    const userId = Number(req.params.userId);
+
+    const [users]: any = await pool.query(
+      `SELECT id, nombre, numero_empleado, role, email
+       FROM usuarios WHERE id = ? LIMIT 1`,
+      [userId],
+    );
+    const user = users?.[0];
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        error: "Usuario no encontrado.",
+      });
+    }
+
+    const data = await getUserDocuments(userId);
+
+    return res.json({
+      success: true,
+      user: {
+        user_id: Number(user.id),
+        nombre: user.nombre,
+        numero_empleado: user.numero_empleado,
+        rol: user.role,
+        email: user.email,
+      },
+      ...data,
+    });
+  } catch (error) {
+    console.error("[ADMIN DOCUMENT USER ERROR]", error);
+    return res.status(500).json({
+      success: false,
+      error: "No se pudo cargar el expediente.",
     });
   }
 });

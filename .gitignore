@@ -17,3 +17,5 @@ dist-admin-web/
 deploy/apk/
 deploy/**/*.tgz
 *.apk
+
+dist-documentos-panel/

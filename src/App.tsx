@@ -53,6 +53,7 @@ import GuardDocumentsView, {
 import { usePhotoVerificationRuntime } from "./components/PhotoVerificationRuntime";
 import SupervisorScheduleSimple from "./components/SupervisorScheduleSimple";
 import AdminAttendanceView from "./components/AdminAttendanceView";
+import AdminDocumentsView from "./components/AdminDocumentsView";
 import PrivacyInfoView from "./components/PrivacyInfoView";
 import AppMenuDrawer from "./components/AppMenuDrawer";
 import OperativoApp, {
@@ -463,7 +464,7 @@ export default function App() {
     initialMobileSession?.user.role || "",
   );
 
-  const API_URL = "https://api.jlbservicios.com";
+  const API_URL = import.meta.env.VITE_API_URL || "https://api.jlbservicios.com";
   const [authToken, setAuthToken] = useState<string>(
     initialMobileSession?.token || "",
   );
@@ -1293,7 +1294,7 @@ export default function App() {
   useEffect(() => {
     if (
       !isLoggedIn ||
-      userRole !== "guard" ||
+      (userRole !== "guard" && userRole !== "supervisor") ||
       !authToken ||
       !isOnline ||
       screen !== "dashboard"
@@ -3003,6 +3004,8 @@ export default function App() {
             </div>
           </div>
 
+          <AdminDocumentsView apiUrl={API_URL} token={adminToken} />
+
           <AdminAttendanceView
             apiUrl={API_URL}
             token={adminToken}
@@ -3858,7 +3861,7 @@ export default function App() {
             userName={guardName}
             roleLabel={isSupervisor ? "Supervisor" : "Guardia"}
             logoSrc={logoJLBS}
-            showDocuments={isGuard}
+            showDocuments={isGuard || isSupervisor}
             documentsPending={guardDocumentsSummary?.por_atender || 0}
             documentsCaption={
               guardDocumentsSummary
